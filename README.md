@@ -4,8 +4,12 @@
 
 DurableStack provides recurring scheduling, retries, distributed execution, and worker observability **without requiring Redis, RabbitMQ, or additional queue infrastructure**.
 
-[![GitHub stars](https://img.shields.io/github/stars/durablestackhq/durablestack-dotnet)](https://github.com/durablestackhq/durablestack-dotnet)
-[![NuGet](https://img.shields.io/nuget/v/DurableStack.Hosting)](https://www.nuget.org/profiles/DurableStack)
+[![NuGet](https://img.shields.io/nuget/v/DurableStack.Hosting)](https://www.nuget.org/packages/DurableStack.Hosting)
+[![NuGet downloads](https://img.shields.io/nuget/dt/DurableStack.Hosting)](https://www.nuget.org/packages/DurableStack.Hosting)
+[![CI](https://github.com/durablestackhq/durablestack-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/durablestackhq/durablestack-dotnet/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+[Website](https://durablestack.com) · [Documentation](https://docs.durablestack.com/docs/v1) · [Quick start](https://docs.durablestack.com/docs/v1/start-here/quick-start) · [Compare with Hangfire, Quartz.NET and others](https://durablestack.com/alternatives)
 
 ## Why DurableStack?
 
@@ -20,19 +24,48 @@ DurableStack provides recurring scheduling, retries, distributed execution, and 
 dotnet add package DurableStack.Hosting
 ```
 
+Register DurableStack with your database (PostgreSQL shown; SQL Server, MySQL and SQLite work the same way):
+
 ```csharp
 using DurableStack.Hosting.DependencyInjection;
 
-services.AddDurableStack(options =>
+builder.Services.AddDurableStackPostgres(connectionString);
+```
+
+Define a job. Public `IDurableJob` / `IDurableJob<TArgs>` classes are discovered automatically; add `[RecurringJob]` to run one on a cron schedule:
+
+```csharp
+[DurableJob(Name = "send-welcome-email", MaxAttempts = 3)]
+public sealed class SendWelcomeEmailJob(IEmailSender emailSender)
+    : IDurableJob<SendWelcomeEmailArgs>
 {
-    options.UsePostgres(connectionString);
-    // Optional: Connect to hosted observability
-    // options.Eventing.TenantId = "...";
-    // options.Eventing.ClientSecret = "...";
+    public Task ExecuteAsync(
+        SendWelcomeEmailArgs args,
+        JobContext context,
+        CancellationToken cancellationToken) =>
+        emailSender.SendWelcomeAsync(args.Email, cancellationToken);
+}
+```
+
+Enqueue it from anywhere you can inject `IDurableStackClient`:
+
+```csharp
+await durableClient.EnqueueAsync<SendWelcomeEmailJob>(
+    new SendWelcomeEmailArgs { Email = "hello@example.com" },
+    cancellationToken);
+```
+
+Optional: connect the hosted dashboard by adding tenant credentials.
+
+```csharp
+builder.Services.AddDurableStackPostgres(connectionString, options =>
+{
+    options.Eventing.TenantId = "...";
+    options.Eventing.ClientSecret = "...";
 });
 ```
 
-See the [full Quickstart](https://docs.durablestack.com/docs/latest/dotnet/quickstart) in the documentation.
+See the [full quick start](https://docs.durablestack.com/docs/v1/start-here/quick-start) in the documentation.
 
 ## Key Features
 
@@ -52,7 +85,15 @@ When hosted eventing credentials are configured, worker runtimes also sync runti
 - Pause/resume schedule
 - Update cron and time zone
 
-See docs: [Runtime Command Control](https://docs.durablestack.com/docs/latest/dotnet/usage-guide/runtime-command-control)
+See docs: [Runtime Command Control](https://docs.durablestack.com/docs/v1/usage-guide/runtime-command-control)
+
+## When DurableStack is not the right choice
+
+- You already run Hangfire successfully and its dashboard covers your operations.
+- You need Quartz.NET-level calendars, triggers, or misfire policies.
+- You need a high-throughput queue with Redis-style priorities, rate limiting, or flows.
+
+The [comparison pages](https://durablestack.com/alternatives) cover these tradeoffs in detail, including when to stay put.
 
 ## Comparison
 
@@ -64,13 +105,14 @@ See docs: [Runtime Command Control](https://docs.durablestack.com/docs/latest/do
 | Hosted observability     | Yes (optional)     | No           | No           |
 | Multi-runtime support    | Yes                | No           | No           |
 
-Full comparison → [durablestack.com/alternatives](https://durablestack.com/alternatives)
+Per-tool comparisons with code: [Hangfire](https://durablestack.com/alternatives/hangfire) · [Quartz.NET](https://durablestack.com/alternatives/quartz) · [all comparisons](https://durablestack.com/alternatives)
 
 ## Getting Started
 
 - [Documentation](https://docs.durablestack.com)
 - [App / Hosted Observability](https://app.durablestack.com)
-- [NuGet Packages](https://www.nuget.org/profiles/DurableStack)
+- [NuGet packages](https://www.nuget.org/profiles/DurableStack)
+- [Node.js](https://www.npmjs.com/package/durablestack) and [Python](https://pypi.org/project/durablestack/) runtimes
 
 ## Status
 

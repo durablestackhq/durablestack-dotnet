@@ -18,9 +18,9 @@
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
     <Description>SQL Server provider for DurableStack durable job storage and claiming.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;sqlserver;dotnet</PackageTags>
+    <PackageTags>durable jobs;scheduler;background jobs;sqlserver;dotnet;cron;opentelemetry;hangfire-alternative</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
-    <PackageProjectUrl>https://docs.durablestack.com/docs/latest/dotnet</PackageProjectUrl>
+    <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

@@ -1,6 +1,20 @@
 # DurableStack
 
-DurableStack provides durable background and scheduled jobs backed by relational databases.
+DurableStack runs durable background jobs, delayed jobs and cron schedules in .NET on the database you already have (PostgreSQL, SQL Server, MySQL or SQLite), with retries, lease-based workers and OpenTelemetry. No Redis or message broker.
+
+## Quick start
+
+```bash
+dotnet add package DurableStack.Hosting
+```
+
+```csharp
+using DurableStack.Hosting.DependencyInjection;
+
+builder.Services.AddDurableStackPostgres(connectionString);
+```
+
+Define a job class (`IDurableJob` or `IDurableJob<TArgs>`), then enqueue it with `IDurableStackClient.EnqueueAsync<TJob>(...)` or add `[RecurringJob("0 * * * *")]` to schedule it. Full walkthrough: https://docs.durablestack.com/docs/v1/start-here/quick-start
 
 Supported target frameworks: `net8.0`, `net9.0`, `net10.0`.
 
@@ -56,6 +70,8 @@ Useful options:
 ## Repository and docs
 
 - Repository: https://github.com/durablestackhq/durablestack-dotnet
-- Docs: https://docs.durablestack.com/docs/latest/dotnet
-- Quickstart: https://docs.durablestack.com/docs/latest/dotnet/quickstart
-- Runtime command control: https://docs.durablestack.com/docs/latest/dotnet/usage-guide/runtime-command-control
+- Website: https://durablestack.com
+- Docs: https://docs.durablestack.com/docs/v1
+- Compare with Hangfire, Quartz.NET and others: https://durablestack.com/alternatives
+- Quickstart: https://docs.durablestack.com/docs/v1/start-here/quick-start
+- Runtime command control: https://docs.durablestack.com/docs/v1/usage-guide/runtime-command-control
