@@ -16,9 +16,9 @@
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
     <Description>DurableStack core abstractions, options, and execution pipeline for durable jobs.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;distributed;dotnet</PackageTags>
+    <PackageTags>durable jobs;scheduler;background jobs;distributed;dotnet;cron;opentelemetry;hangfire-alternative;postgresql;sqlserver;mysql;sqlite</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
-    <PackageProjectUrl>https://docs.durablestack.com/docs/latest/dotnet</PackageProjectUrl>
+    <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

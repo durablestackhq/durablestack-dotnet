@@ -15,9 +15,9 @@
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
     <Description>Worker service hosting integration for DurableStack durable jobs.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;workerservice;dotnet</PackageTags>
+    <PackageTags>durable jobs;scheduler;background jobs;workerservice;dotnet;cron;opentelemetry;hangfire-alternative</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
-    <PackageProjectUrl>https://docs.durablestack.com/docs/latest/dotnet</PackageProjectUrl>
+    <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
