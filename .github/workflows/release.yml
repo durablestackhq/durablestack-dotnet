@@ -56,7 +56,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve version from tag
         id: version
@@ -70,7 +70,7 @@ jobs:
           echo "Publishing version $VERSION"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             8.0.x
@@ -110,17 +110,16 @@ jobs:
           done
           ls -l artifacts/nuget
 
-      # Prefer a short-lived key from NuGet trusted publishing; fall back to NUGET_API_KEY if login does not succeed.
+      # Short-lived API key from NuGet trusted publishing (GitHub OIDC). No long-lived secret.
       - name: NuGet login (OIDC)
         id: nuget-login
         uses: NuGet/login@v1
-        continue-on-error: true
         with:
           user: DurableStack
 
       - name: Push to NuGet
         env:
-          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: >-
           dotnet nuget push "artifacts/nuget/*.nupkg"
           --api-key "$NUGET_API_KEY"
@@ -128,7 +127,7 @@ jobs:
           --skip-duplicate
 
       - name: Upload packages to workflow run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nuget-packages-${{ steps.version.outputs.version }}
           path: artifacts/nuget/
