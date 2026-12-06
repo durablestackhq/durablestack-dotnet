@@ -35,7 +35,8 @@ Packable projects (all published together, always with the same version):
      PostgreSQL, MySQL, and SQL Server service containers — **a test failure
      aborts the release before anything is published**;
    - packs all seven packages and pushes them (with symbol packages) to
-     NuGet.org using the `NUGET_API_KEY` repository secret;
+     NuGet.org using trusted publishing (GitHub OIDC exchanged for a
+     short-lived API key);
    - attaches the packages to the workflow run and creates a GitHub release
      with generated notes.
 
@@ -46,13 +47,21 @@ recognizable, but it requires no synchronization with releases.
 
 ## One-time setup
 
-The workflow needs a NuGet API key with push access to the `DurableStack.*`
-package IDs, stored as a GitHub Actions secret:
+The release workflow publishes with NuGet trusted publishing. It does not
+use a long-lived API key or a repository secret.
 
-1. Create an API key at nuget.org (scope: *Push new packages and package
-   versions*, glob `DurableStack.*`).
-2. In the GitHub repository: **Settings → Secrets and variables → Actions →
-   New repository secret**, name `NUGET_API_KEY`.
+1. On nuget.org, open your account menu and choose **Trusted Publishing**.
+2. Add a policy for this repository:
+   - Repository Owner: `durablestackhq`
+   - Repository: `durablestack-dotnet`
+   - Workflow File: `release.yml` (file name only, not the `.github/workflows/`
+     path)
+   - Environment: leave empty — this workflow does not use a GitHub
+     Actions environment
+3. The workflow already requests `id-token: write` and signs in with
+   `NuGet/login@v1` as the nuget.org username `DurableStack`. Confirm that
+   username matches the nuget.org profile that owns the `DurableStack.*`
+   packages.
 
 ## Fixing a bad release
 
