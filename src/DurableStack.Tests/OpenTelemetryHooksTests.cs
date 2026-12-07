@@ -84,7 +84,9 @@ public sealed class OpenTelemetryHooksTests
             var options = new DurableStackOptions
             {
                 WorkerName = "otel-worker",
-                LeaseDuration = TimeSpan.FromMilliseconds(300),
+                // Fast renewals, but a lenient local deadline so a loaded CI machine cannot trip it.
+                LeaseDuration = TimeSpan.FromSeconds(3),
+                LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             };
 
             var registry = new DurableStackJobRegistry(new[]

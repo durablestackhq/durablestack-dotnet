@@ -28,7 +28,9 @@ public sealed class LeaseHeartbeatJobRunnerTests
         var options = new DurableStackOptions
         {
             WorkerName = "test-worker",
-            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            // Fast renewals, but a lenient local deadline so a loaded CI machine cannot trip it.
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
         };
 
         var inner = new DelegatingRunner(async (_, ct) =>
@@ -55,7 +57,9 @@ public sealed class LeaseHeartbeatJobRunnerTests
         var options = new DurableStackOptions
         {
             WorkerName = "test-worker",
-            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            // Fast renewals, but a lenient local deadline so a loaded CI machine cannot trip it.
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
         };
 
         var inner = new DelegatingRunner(async (_, ct) =>

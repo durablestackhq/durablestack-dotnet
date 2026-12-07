@@ -106,6 +106,7 @@ public sealed class LeaseRenewalTests
         var runTask = runner.RunAsync(LeasedRun(), CancellationToken.None);
         await AdvanceUntilAsync(time, () => job.CancelledAt is not null, TimeSpan.FromSeconds(2));
 
+        AssertCancelled(job, runTask, store, logger);
         var cancelledAfter = time.GetElapsedTime(claimedAt, job.CancelledAt!.Value);
         Assert.True(cancelledAfter >= TimeSpan.FromMilliseconds(400), $"cancelled too early: {cancelledAfter}");
         Assert.True(cancelledAfter < Lease, $"cancelled after the lease could be reclaimed: {cancelledAfter}");
@@ -133,6 +134,7 @@ public sealed class LeaseRenewalTests
         var runTask = runner.RunAsync(LeasedRun(), CancellationToken.None);
         await AdvanceUntilAsync(time, () => job.CancelledAt is not null, TimeSpan.FromSeconds(2));
 
+        AssertCancelled(job, runTask, store, logger);
         var cancelledAfter = time.GetElapsedTime(claimedAt, job.CancelledAt!.Value);
         Assert.True(cancelledAfter >= TimeSpan.FromMilliseconds(400), $"cancelled too early: {cancelledAfter}");
         Assert.True(cancelledAfter < Lease, $"cancelled after the lease could be reclaimed: {cancelledAfter}");
@@ -231,6 +233,13 @@ public sealed class LeaseRenewalTests
         Assert.Equal(2, run.Attempt);
     }
 
+    private static void AssertCancelled(CancellableJob job, Task runTask, ScriptedLeaseStore store, ListLogger<LeaseHeartbeatJobRunner> logger)
+    {
+        Assert.True(
+            job.CancelledAt is not null,
+            $"job was not cancelled; runTask={runTask.Status} ({runTask.Exception?.GetBaseException().Message}), renewal calls={store.Calls}, logs=[{string.Join(" | ", logger.Entries.Select(e => $"{e.Level}: {e.Message}"))}]");
+    }
+
     private static DurableStackOptions Options() => new()
     {
         WorkerName = "test-worker",
@@ -277,14 +286,36 @@ public sealed class LeaseRenewalTests
             _time = time;
         }
 
-        public long? CancelledAt { get; private set; }
+        private long _cancelledAt = -1;
+
+        public long? CancelledAt
+        {
+            get
+            {
+                var value = Interlocked.Read(ref _cancelledAt);
+                return value < 0 ? null : value;
+            }
+        }
 
         public void Complete() => _complete.TrySetResult();
 
+        private void Record() => Interlocked.CompareExchange(ref _cancelledAt, (_time ?? TimeProvider.System).GetTimestamp(), -1);
+
         public async Task RunAsync(JobRunRecord run, CancellationToken cancellationToken)
         {
-            using var registration = cancellationToken.Register(() => CancelledAt = (_time ?? TimeProvider.System).GetTimestamp());
-            await _complete.Task.WaitAsync(cancellationToken);
+            // Not disposed on purpose: cancellation callbacks run in reverse registration
+            // order, and disposing this registration from an inline continuation of the
+            // WaitAsync below would unregister it before it runs.
+            _ = cancellationToken.Register(Record);
+            try
+            {
+                await _complete.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                Record();
+                throw;
+            }
         }
     }
 
