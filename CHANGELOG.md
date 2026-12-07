@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.4.0] - 2026-12-07
+## [2.0.0] - 2026-12-07
 
 Fixes a lease-fencing flaw that could run the same job twice at once.
 
@@ -33,8 +33,9 @@ Fixes a lease-fencing flaw that could run the same job twice at once.
 
 - **Custom `IDurableJobStore` implementations** must implement the three new lease-token
   overloads and return `LeaseToken`/`FencingToken` from `ClaimDueRunsAsync`
-  (`IDurableJobStore` is not part of the stable contract in `docs/api-stability.md`). The
-  built-in stores are updated.
+  This is a source and binary breaking change for custom stores, which is why this is a
+  major version. The built-in stores are updated; applications that only run jobs do not
+  need code changes beyond the items under Upgrade.
 - **Jobs are now cancelled on lease loss.** The job's `CancellationToken` fires when the lease
   is lost or the local deadline passes, and the attempt's outcome is not recorded. Jobs that
   ignored cancellation keep running but their result is discarded, as before.
@@ -44,7 +45,7 @@ Fixes a lease-fencing flaw that could run the same job twice at once.
 
 ### Upgrade
 
-1. Update all `DurableStack.*` packages to 1.4.0 together. The schema migrates to version 5
+1. Update all `DurableStack.*` packages to 2.0.0 together. The schema migrates to version 5
    on startup; the new columns are additive.
 2. Honour the `CancellationToken` in long-running jobs.
 3. Use `context.FencingToken` or a `RunId`-based idempotency key for external writes. See

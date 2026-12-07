@@ -14,6 +14,7 @@ using DurableStack.Hosting.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using System.Threading;
 
 namespace DurableStack.Tests;
 
@@ -76,18 +77,24 @@ public sealed class LeaseRenewalTests
     [Fact]
     public async Task Renewal_that_finds_the_lease_gone_cancels_the_job_immediately()
     {
-        var time = new FakeTimeProvider();
+        var time = new FakeTimerSource();
         var logger = new ListLogger<LeaseHeartbeatJobRunner>();
         var store = new ScriptedLeaseStore((_, _) => Task.FromResult(false));
-        var job = new CancellableJob();
+        var job = new CancellableJob(time);
         var runner = new LeaseHeartbeatJobRunner(job, store, Options(), logger, time);
+        var claimedAt = time.GetTimestamp();
 
         var runTask = runner.RunAsync(LeasedRun(), CancellationToken.None);
-        await AdvanceUntilAsync(time, () => job.CancelledAt is not null || runTask.IsCompleted, TimeSpan.FromMilliseconds(300));
+        await job.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // First renewal is due at 200 ms; it finds the lease gone and cancels the job.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(200));
+        await job.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         var ex = await Assert.ThrowsAsync<DurableStackLeaseLostException>(() => runTask);
         Assert.Equal(DurableStackLeaseLossReason.LeaseLost, ex.Reason);
         Assert.Equal(7, ex.FencingToken);
+        Assert.Equal(TimeSpan.FromMilliseconds(200), time.GetElapsedTime(claimedAt, job.CancelledAt!.Value));
         Assert.Equal(1, store.Calls);
         Assert.True(store.UsedLeaseToken);
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("lease lost", StringComparison.OrdinalIgnoreCase));
@@ -96,7 +103,7 @@ public sealed class LeaseRenewalTests
     [Fact]
     public async Task Renewal_failures_cancel_the_job_at_the_local_deadline_before_the_lease_expires()
     {
-        var time = new FakeTimeProvider();
+        var time = new FakeTimerSource();
         var logger = new ListLogger<LeaseHeartbeatJobRunner>();
         var store = new ScriptedLeaseStore((_, _) => throw new InvalidOperationException("database unavailable"));
         var job = new CancellableJob(time);
@@ -104,7 +111,15 @@ public sealed class LeaseRenewalTests
         var claimedAt = time.GetTimestamp();
 
         var runTask = runner.RunAsync(LeasedRun(), CancellationToken.None);
-        await AdvanceUntilAsync(time, () => job.CancelledAt is not null, TimeSpan.FromSeconds(2));
+        await job.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // Advance to 10 ms before the 400 ms local deadline: still running.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(390));
+        Assert.False(job.Cancelled.Task.IsCompleted, "cancelled before the local deadline");
+
+        // Crossing the deadline cancels the job, 200 ms before the 600 ms lease expires.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(10));
+        await job.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         AssertCancelled(job, runTask, store, logger);
         var cancelledAfter = time.GetElapsedTime(claimedAt, job.CancelledAt!.Value);
@@ -121,7 +136,7 @@ public sealed class LeaseRenewalTests
     [Fact]
     public async Task Stalled_renewal_cannot_postpone_the_local_deadline()
     {
-        var time = new FakeTimeProvider();
+        var time = new FakeTimerSource();
         var logger = new ListLogger<LeaseHeartbeatJobRunner>();
         var never = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -132,7 +147,24 @@ public sealed class LeaseRenewalTests
         var claimedAt = time.GetTimestamp();
 
         var runTask = runner.RunAsync(LeasedRun(), CancellationToken.None);
-        await AdvanceUntilAsync(time, () => job.CancelledAt is not null, TimeSpan.FromSeconds(2));
+        await job.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // The renewal call starts at 200 ms and never returns.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(200));
+        await store.CallStarted.WaitForAsync(1);
+
+        // Its own timeout (100 ms) abandons it at 300 ms and logs a stall. The job still runs.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(100));
+        await WaitUntilAsync(() => logger.Entries.Any(e => e.Message.Contains("stalled", StringComparison.OrdinalIgnoreCase)));
+
+        // Advance to 10 ms before the 400 ms local deadline: still running.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(90));
+        Assert.False(job.Cancelled.Task.IsCompleted, "cancelled before the local deadline");
+
+        // The hung call cannot hold off the deadline timer: the job is cancelled at 400 ms,
+        // 200 ms before the 600 ms lease expires.
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(10));
+        await job.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         AssertCancelled(job, runTask, store, logger);
         var cancelledAfter = time.GetElapsedTime(claimedAt, job.CancelledAt!.Value);
@@ -149,7 +181,7 @@ public sealed class LeaseRenewalTests
     [Fact]
     public async Task Transient_renewal_failure_is_retried_and_the_job_keeps_running()
     {
-        var time = new FakeTimeProvider();
+        var time = new FakeTimerSource();
         var logger = new ListLogger<LeaseHeartbeatJobRunner>();
         var store = new ScriptedLeaseStore((call, _) => call == 1
             ? throw new InvalidOperationException("transient")
@@ -158,9 +190,10 @@ public sealed class LeaseRenewalTests
         var runner = new LeaseHeartbeatJobRunner(job, store, Options(), logger, time);
 
         var runTask = runner.RunAsync(LeasedRun(), CancellationToken.None);
+        await job.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         // Run well past several deadlines; confirmed renewals must keep pushing it out.
-        await AdvanceUntilAsync(time, () => false, TimeSpan.FromMilliseconds(1500));
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(1500), TimeSpan.FromMilliseconds(25));
         Assert.Null(job.CancelledAt);
         Assert.True(store.Calls >= 4, $"expected repeated renewals, saw {store.Calls}");
 
@@ -258,21 +291,102 @@ public sealed class LeaseRenewalTests
     };
 
     /// <summary>
-    /// Advances fake time in small steps, yielding real time between steps so background
-    /// loops can register their next timer, until <paramref name="done"/> or the budget runs out.
+    /// Advances fake time in fixed steps. Before each step it yields real time until the
+    /// background renewal loop has registered its next timer (the timer count stops changing),
+    /// so an Advance can never skip past a timer that has not been created yet.
     /// </summary>
-    private static async Task AdvanceUntilAsync(FakeTimeProvider time, Func<bool> done, TimeSpan budget)
+    private static async Task AdvanceAsync(FakeTimerSource time, TimeSpan total, TimeSpan? step = null)
     {
-        var step = TimeSpan.FromMilliseconds(10);
-        for (var elapsed = TimeSpan.Zero; elapsed < budget && !done(); elapsed += step)
+        var by = step ?? TimeSpan.FromMilliseconds(10);
+        var advanced = TimeSpan.Zero;
+        while (advanced < total)
         {
-            await Task.Delay(2);
-            time.Advance(step);
+            await time.WaitForQuiescenceAsync();
+            var next = advanced + by > total ? total - advanced : by;
+            time.Advance(next);
+            advanced += next;
+        }
+    }
+
+    /// <summary>
+    /// Fake time that counts created timers, so tests can tell when background loops are
+    /// waiting on a timer before advancing the clock.
+    /// </summary>
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 3000 && !condition(); i++)
+        {
+            await Task.Delay(10);
         }
 
-        for (var i = 0; i < 50 && !done(); i++)
+        Assert.True(condition(), "condition not reached in time");
+    }
+
+    private sealed class FakeTimerSource : FakeTimeProvider
+    {
+        private int _created;
+        private int _disposed;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            await Task.Delay(2);
+            Interlocked.Increment(ref _created);
+            return new CountingTimer(base.CreateTimer(callback, state, dueTime, period), () => Interlocked.Increment(ref _disposed));
+        }
+
+        /// <summary>Number of timers currently alive: created and not disposed.</summary>
+        public int ActiveTimers => Volatile.Read(ref _created) - Volatile.Read(ref _disposed);
+
+        public async Task WaitForQuiescenceAsync()
+        {
+            var last = -1;
+            var stable = 0;
+            for (var i = 0; i < 2000 && stable < 3; i++)
+            {
+                await Task.Delay(1);
+                var current = ActiveTimers;
+                if (current == last && current > 0)
+                {
+                    stable++;
+                }
+                else
+                {
+                    stable = 0;
+                    last = current;
+                }
+            }
+
+            Assert.True(stable >= 3, "background timers did not settle");
+        }
+
+        private sealed class CountingTimer : ITimer
+        {
+            private readonly ITimer _inner;
+            private readonly Action _onDispose;
+            private int _disposed;
+
+            public CountingTimer(ITimer inner, Action onDispose)
+            {
+                _inner = inner;
+                _onDispose = onDispose;
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => _inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    _onDispose();
+                }
+
+                _inner.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 
@@ -297,9 +411,19 @@ public sealed class LeaseRenewalTests
             }
         }
 
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public void Complete() => _complete.TrySetResult();
 
-        private void Record() => Interlocked.CompareExchange(ref _cancelledAt, (_time ?? TimeProvider.System).GetTimestamp(), -1);
+        private void Record()
+        {
+            if (Interlocked.CompareExchange(ref _cancelledAt, (_time ?? TimeProvider.System).GetTimestamp(), -1) == -1)
+            {
+                Cancelled.TrySetResult();
+            }
+        }
 
         public async Task RunAsync(JobRunRecord run, CancellationToken cancellationToken)
         {
@@ -307,6 +431,7 @@ public sealed class LeaseRenewalTests
             // order, and disposing this registration from an inline continuation of the
             // WaitAsync below would unregister it before it runs.
             _ = cancellationToken.Register(Record);
+            Started.TrySetResult();
             try
             {
                 await _complete.Task.WaitAsync(cancellationToken);
@@ -356,6 +481,55 @@ public sealed class LeaseRenewalTests
         }
     }
 
+    /// <summary>Counts signals; waiters are released once the count reaches their target.</summary>
+    internal sealed class SignalStream
+    {
+        private readonly object _gate = new();
+        private readonly List<(int Target, TaskCompletionSource Done)> _waiters = new();
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public void Signal()
+        {
+            List<TaskCompletionSource> release = new();
+            lock (_gate)
+            {
+                _count++;
+                _waiters.RemoveAll(w =>
+                {
+                    if (w.Target <= _count)
+                    {
+                        release.Add(w.Done);
+                        return true;
+                    }
+
+                    return false;
+                });
+            }
+
+            foreach (var done in release)
+            {
+                done.TrySetResult();
+            }
+        }
+
+        public Task WaitForAsync(int target)
+        {
+            lock (_gate)
+            {
+                if (_count >= target)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((target, done));
+                return done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        }
+    }
+
     /// <summary>Store whose token-fenced lease renewal is scripted; everything else is unsupported.</summary>
     private sealed class ScriptedLeaseStore : IDurableJobStore
     {
@@ -371,10 +545,15 @@ public sealed class LeaseRenewalTests
 
         public bool UsedLeaseToken { get; private set; }
 
+        /// <summary>Completed (once per call) when a renewal call starts.</summary>
+        public SignalStream CallStarted { get; } = new();
+
         public Task<bool> ExtendLeaseAsync(Guid runId, Guid leaseToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
         {
             UsedLeaseToken = true;
-            return _renew(Interlocked.Increment(ref _calls), cancellationToken);
+            var call = Interlocked.Increment(ref _calls);
+            CallStarted.Signal();
+            return _renew(call, cancellationToken);
         }
 
         public Task<bool> ExtendLeaseAsync(Guid runId, string workerName, TimeSpan leaseDuration, CancellationToken cancellationToken) => throw new NotSupportedException("worker-name renewal must not be used when a lease token is present");

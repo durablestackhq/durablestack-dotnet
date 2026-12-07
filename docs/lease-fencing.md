@@ -5,7 +5,7 @@ runs with row locking (`FOR UPDATE SKIP LOCKED` / `READPAST`); there is no coord
 node. A lease that is not renewed in time expires, and any worker, including the same
 process, may reclaim the run as a new attempt.
 
-Since 1.4.0 each claim carries a **lease token** and a **fencing token**, and an attempt that
+Since 2.0.0 each claim carries a **lease token** and a **fencing token**, and an attempt that
 loses its lease is cancelled.
 
 ## What job code receives
