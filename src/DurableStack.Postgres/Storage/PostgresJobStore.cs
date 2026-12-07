@@ -26,7 +26,7 @@ public sealed class PostgresJobStore : IDurableJobStore
     // v1: initial schema. v2: drop the never-used job_locks table (native advisory
     // locks are used instead). v3: add runtime command receipts table. v4: add
     // uploaded_to_platform marker for receipt upload dedupe.
-    private const int CurrentSchemaVersion = 4;
+    private const int CurrentSchemaVersion = 5;
 
     private readonly string _connectionString;
     private readonly string _jobsTable;
@@ -185,6 +185,7 @@ public sealed class PostgresJobStore : IDurableJobStore
                 status = 'failed',
                 completed_at_utc = now(),
                 lease_owner = null,
+                lease_token = null,
                 lease_until_utc = null,
                 error_message = @error_message,
                 error_detail = null,
@@ -197,7 +198,7 @@ public sealed class PostgresJobStore : IDurableJobStore
 
         var sql = $"""
             with due_runs as (
-                select id
+                select id, status as previous_status
                 from {_runsTable}
                 where attempt < max_attempts
                   and ((
@@ -215,6 +216,11 @@ public sealed class PostgresJobStore : IDurableJobStore
             set
                 status = 'leased',
                 lease_owner = @worker_name,
+                -- A fresh token on every claim (including a reclaim by the same worker)
+                -- and a strictly increasing fencing token; md5 keeps this free of
+                -- extensions and works on every supported PostgreSQL version.
+                lease_token = md5(random()::text || clock_timestamp()::text || r.id::text)::uuid,
+                fencing_token = r.fencing_token + 1,
                 lease_until_utc = now() + @lease_duration,
                 started_at_utc = coalesce(r.started_at_utc, now()),
                 attempt = r.attempt + 1,
@@ -234,7 +240,10 @@ public sealed class PostgresJobStore : IDurableJobStore
                 r.max_attempts,
                 r.lease_owner,
                 r.lease_until_utc,
-                r.error_message;
+                r.lease_token,
+                r.fencing_token,
+                r.error_message,
+                due_runs.previous_status;
             """;
 
         var runs = new List<JobRunRecord>();
@@ -279,6 +288,7 @@ public sealed class PostgresJobStore : IDurableJobStore
                 status = 'succeeded',
                 completed_at_utc = now(),
                 lease_owner = null,
+                lease_token = null,
                 lease_until_utc = null,
                 error_message = null,
                 error_detail = null,
@@ -297,6 +307,35 @@ public sealed class PostgresJobStore : IDurableJobStore
     }
 
     /// <inheritdoc />
+    public async Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken)
+    {
+        // Fenced write: only the current lease owner may record the outcome, so a
+        // worker whose lease was reclaimed cannot overwrite the new owner's state.
+        var sql = $"""
+            update {_runsTable}
+            set
+                status = 'succeeded',
+                completed_at_utc = now(),
+                lease_owner = null,
+                lease_token = null,
+                lease_until_utc = null,
+                error_message = null,
+                error_detail = null,
+                updated_at_utc = now()
+            where id = @id
+              and status = 'leased'
+              and lease_token = @lease_token;
+            """;
+
+        var affected = await ExecuteNonQueryAsync(
+            sql,
+            cancellationToken,
+            new NpgsqlParameter("id", runId),
+            new NpgsqlParameter("lease_token", leaseToken));
+        return affected > 0;
+    }
+
+    /// <inheritdoc />
     public async Task<bool> CancelRunAsync(Guid runId, CancellationToken cancellationToken)
     {
         var sql = $"""
@@ -305,6 +344,7 @@ public sealed class PostgresJobStore : IDurableJobStore
                 status = 'failed',
                 completed_at_utc = now(),
                 lease_owner = null,
+                lease_token = null,
                 lease_until_utc = null,
                 error_message = @error_message,
                 updated_at_utc = now()
@@ -341,6 +381,7 @@ public sealed class PostgresJobStore : IDurableJobStore
                     status = 'pending',
                     scheduled_for_utc = @retry_at_utc,
                     lease_owner = null,
+                    lease_token = null,
                     lease_until_utc = null,
                     error_message = @error_message,
                     error_detail = @error_detail,
@@ -369,6 +410,7 @@ public sealed class PostgresJobStore : IDurableJobStore
                     status = 'failed',
                     completed_at_utc = now(),
                     lease_owner = null,
+                    lease_token = null,
                     lease_until_utc = null,
                     error_message = @error_message,
                     error_detail = @error_detail,
@@ -383,6 +425,79 @@ public sealed class PostgresJobStore : IDurableJobStore
             [
                 new NpgsqlParameter("id", runId),
                 new NpgsqlParameter("worker_name", workerName),
+                new NpgsqlParameter("error_message", exception.Message),
+                new NpgsqlParameter("error_detail", exception.ToString()),
+            ];
+        }
+
+        var affected = await ExecuteNonQueryAsync(sql, cancellationToken, parameters.ToArray());
+        return affected > 0;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> MarkFailedAsync(
+        Guid runId,
+        Guid leaseToken,
+        Exception exception,
+        bool retry,
+        DateTimeOffset? retryAtUtc,
+        CancellationToken cancellationToken)
+    {
+        string sql;
+        List<NpgsqlParameter> parameters;
+
+        if (retry && retryAtUtc.HasValue)
+        {
+            sql = """
+                update {runs}
+                set
+                    status = 'pending',
+                    scheduled_for_utc = @retry_at_utc,
+                    lease_owner = null,
+                    lease_token = null,
+                    lease_until_utc = null,
+                    error_message = @error_message,
+                    error_detail = @error_detail,
+                    completed_at_utc = null,
+                    updated_at_utc = now()
+                where id = @id
+                  and status = 'leased'
+                  and lease_token = @lease_token;
+                """;
+            sql = sql.Replace("{runs}", _runsTable, StringComparison.Ordinal);
+
+            parameters =
+            [
+                new NpgsqlParameter("id", runId),
+                new NpgsqlParameter("lease_token", leaseToken),
+                new NpgsqlParameter("retry_at_utc", retryAtUtc.Value.UtcDateTime),
+                new NpgsqlParameter("error_message", exception.Message),
+                new NpgsqlParameter("error_detail", exception.ToString()),
+            ];
+        }
+        else
+        {
+            sql = """
+                update {runs}
+                set
+                    status = 'failed',
+                    completed_at_utc = now(),
+                    lease_owner = null,
+                    lease_token = null,
+                    lease_until_utc = null,
+                    error_message = @error_message,
+                    error_detail = @error_detail,
+                    updated_at_utc = now()
+                where id = @id
+                  and status = 'leased'
+                  and lease_token = @lease_token;
+                """;
+            sql = sql.Replace("{runs}", _runsTable, StringComparison.Ordinal);
+
+            parameters =
+            [
+                new NpgsqlParameter("id", runId),
+                new NpgsqlParameter("lease_token", leaseToken),
                 new NpgsqlParameter("error_message", exception.Message),
                 new NpgsqlParameter("error_detail", exception.ToString()),
             ];
@@ -410,6 +525,8 @@ public sealed class PostgresJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where id = @id;
@@ -448,6 +565,8 @@ public sealed class PostgresJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             order by scheduled_for_utc desc;
@@ -489,6 +608,8 @@ public sealed class PostgresJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where job_name = @job_name
@@ -533,6 +654,8 @@ public sealed class PostgresJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             order by scheduled_for_utc desc
@@ -576,6 +699,8 @@ public sealed class PostgresJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where status = @status
@@ -620,6 +745,8 @@ public sealed class PostgresJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where schedule_slot_utc is null
@@ -1052,6 +1179,32 @@ public sealed class PostgresJobStore : IDurableJobStore
     }
 
     /// <inheritdoc />
+    public async Task<bool> ExtendLeaseAsync(
+        Guid runId,
+        Guid leaseToken,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        var sql = $"""
+            update {_runsTable}
+            set
+                lease_until_utc = now() + @lease_duration,
+                updated_at_utc = now()
+            where id = @id
+              and status = 'leased'
+              and lease_token = @lease_token;
+            """;
+
+        var affected = await ExecuteNonQueryAsync(
+            sql,
+            cancellationToken,
+            new NpgsqlParameter("id", runId),
+            new NpgsqlParameter("lease_token", leaseToken),
+            new NpgsqlParameter("lease_duration", leaseDuration));
+        return affected > 0;
+    }
+
+    /// <inheritdoc />
     public async Task<bool> TryLeaseRuntimeCommandReceiptAsync(
         string commandId,
         string workerName,
@@ -1342,6 +1495,9 @@ public sealed class PostgresJobStore : IDurableJobStore
             ErrorMessage = reader.IsDBNull(reader.GetOrdinal("error_message"))
                 ? null
                 : reader.GetString(reader.GetOrdinal("error_message")),
+            LeaseToken = ReadOptionalGuid(reader, "lease_token"),
+            FencingToken = ReadOptionalInt64(reader, "fencing_token"),
+            ReclaimedExpiredLease = ReadOptionalString(reader, "previous_status") == "leased",
         };
     }
 
@@ -1399,6 +1555,24 @@ public sealed class PostgresJobStore : IDurableJobStore
             Core.Models.RetryBehavior.Backoff => "backoff",
             _ => null,
         };
+    }
+
+    private static Guid? ReadOptionalGuid(NpgsqlDataReader reader, string column)
+    {
+        var ordinal = TryGetOrdinal(reader, column);
+        return ordinal < 0 || reader.IsDBNull(ordinal) ? null : reader.GetGuid(ordinal);
+    }
+
+    private static long ReadOptionalInt64(NpgsqlDataReader reader, string column)
+    {
+        var ordinal = TryGetOrdinal(reader, column);
+        return ordinal < 0 || reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+    }
+
+    private static string? ReadOptionalString(NpgsqlDataReader reader, string column)
+    {
+        var ordinal = TryGetOrdinal(reader, column);
+        return ordinal < 0 || reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
     }
 
     private static int TryGetOrdinal(NpgsqlDataReader reader, string column)
@@ -1463,6 +1637,11 @@ public sealed class PostgresJobStore : IDurableJobStore
         if (version < 4)
         {
             await ExecuteMigrationStepAsync(connection, transaction, BuildRuntimeCommandReceiptUploadMarkerMigrationSql(), 4, cancellationToken);
+        }
+
+        if (version < 5)
+        {
+            await ExecuteMigrationStepAsync(connection, transaction, BuildLeaseFencingMigrationSql(), 5, cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -1633,6 +1812,16 @@ public sealed class PostgresJobStore : IDurableJobStore
         sb.AppendLine($"alter table {_runtimeCommandReceiptsTable} add column if not exists recorded_at_utc timestamptz not null default now();");
         sb.AppendLine($"alter table {_runtimeCommandReceiptsTable} add column if not exists uploaded_to_platform boolean not null default false;");
         sb.AppendLine($"create index if not exists ix_{_runtimeCommandReceiptsTable}_uploaded on {_runtimeCommandReceiptsTable} (uploaded_to_platform, status, recorded_at_utc);");
+        return sb.ToString();
+    }
+
+    private string BuildLeaseFencingMigrationSql()
+    {
+        // Per-claim lease token plus a monotonically increasing fencing token. Existing rows
+        // get a null token and fencing token 0; the next claim issues fresh values.
+        var sb = new StringBuilder();
+        sb.AppendLine($"alter table {_runsTable} add column if not exists lease_token uuid null;");
+        sb.AppendLine($"alter table {_runsTable} add column if not exists fencing_token bigint not null default 0;");
         return sb.ToString();
     }
 }

@@ -77,6 +77,12 @@ See the [full quick start](https://docs.durablestack.com/docs/v1/start-here/quic
 - Hosted observability platform (free tier available).
 - Hosted runtime command control for recurring schedules (run now, pause/resume, cron updates).
 
+## Lease fencing (`v1.4.0`)
+
+Every claim of a run, including a reclaim after an expired lease, gets a new lease token and a higher fencing token. Jobs receive them on `JobContext` (`LeaseToken`, `FencingToken`, `Attempt`, `RunId`) so they can fence their own side effects. If an attempt loses its lease, or cannot confirm a renewal before its local deadline, its `CancellationToken` is cancelled before another worker can take over.
+
+See [docs/lease-fencing.md](docs/lease-fencing.md) and the [CHANGELOG](CHANGELOG.md).
+
 ## Runtime Command Control (`v1.2.x`)
 
 When hosted eventing credentials are configured, worker runtimes also sync runtime-control commands from the platform.

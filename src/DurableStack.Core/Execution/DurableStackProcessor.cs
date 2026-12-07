@@ -35,6 +35,7 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
     private readonly object _retentionGate = new();
     private readonly object _inFlightGate = new();
     private readonly HashSet<Task> _inFlightRuns = new();
+    private readonly ConcurrentDictionary<Guid, LocalExecution> _localExecutions = new();
     private DateTimeOffset _nextRetentionSweepAtUtc = DateTimeOffset.MinValue;
 
     /// <summary>
@@ -102,11 +103,44 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
 
         foreach (var run in claimed)
         {
+            if (run.ReclaimedExpiredLease)
+            {
+                DurableStackTelemetry.LeasesReclaimed.Add(1);
+                _logger?.LogWarning(
+                    "DurableStack reclaimed an expired lease: the previous attempt did not renew in time. Attempt {PreviousAttempt} -> {Attempt}. RunId={RunId} JobName={JobName} FencingToken={FencingToken}",
+                    run.Attempt - 1,
+                    run.Attempt,
+                    run.Id,
+                    run.JobName,
+                    run.FencingToken);
+            }
+
             await PublishEventAsync(
                 _eventFactory.Create(DurableStackEventTypes.JobClaimed, run),
                 cancellationToken);
 
-            TrackInFlightRun(ExecuteRunSafelyAsync(run, cancellationToken));
+            var execution = new LocalExecution(run, cancellationToken);
+            _localExecutions.AddOrUpdate(
+                run.Id,
+                execution,
+                (_, previous) =>
+                {
+                    // This worker claimed a run it is still executing: the earlier attempt's
+                    // lease lapsed. Its own renewal loop will notice the new lease token, but
+                    // stop it now rather than wait for the next renewal.
+                    _logger?.LogError(
+                        "DurableStack claimed a run that an earlier attempt is still executing in this process; cancelling the earlier attempt. RunId={RunId} JobName={JobName} PreviousAttempt={PreviousAttempt} PreviousFencingToken={PreviousFencingToken} Attempt={Attempt} FencingToken={FencingToken}",
+                        run.Id,
+                        run.JobName,
+                        previous.Run.Attempt,
+                        previous.Run.FencingToken,
+                        run.Attempt,
+                        run.FencingToken);
+                    previous.CancelSuperseded();
+                    return execution;
+                });
+
+            TrackInFlightRun(ExecuteRunSafelyAsync(execution, cancellationToken));
         }
 
         return claimed.Count;
@@ -165,11 +199,12 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
         }
     }
 
-    private async Task ExecuteRunSafelyAsync(JobRunRecord run, CancellationToken cancellationToken)
+    private async Task ExecuteRunSafelyAsync(LocalExecution execution, CancellationToken cancellationToken)
     {
+        var run = execution.Run;
         try
         {
-            await ExecuteRunAsync(run, cancellationToken);
+            await ExecuteRunAsync(run, execution.Token, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -178,6 +213,25 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
         {
             _logger?.LogError(ex, "DurableStack run execution wrapper failure. RunId={RunId} JobName={JobName}", run.Id, run.JobName);
         }
+        finally
+        {
+            _ = _localExecutions.TryRemove(new KeyValuePair<Guid, LocalExecution>(run.Id, execution));
+            execution.Dispose();
+        }
+    }
+
+    private Task<bool> MarkSucceededAsync(JobRunRecord run, CancellationToken cancellationToken)
+    {
+        return run.LeaseToken is { } token
+            ? _store.MarkSucceededAsync(run.Id, token, cancellationToken)
+            : _store.MarkSucceededAsync(run.Id, _options.WorkerName, cancellationToken);
+    }
+
+    private Task<bool> MarkFailedAsync(JobRunRecord run, Exception exception, bool retry, DateTimeOffset? retryAtUtc, CancellationToken cancellationToken)
+    {
+        return run.LeaseToken is { } token
+            ? _store.MarkFailedAsync(run.Id, token, exception, retry, retryAtUtc, cancellationToken)
+            : _store.MarkFailedAsync(run.Id, _options.WorkerName, exception, retry, retryAtUtc, cancellationToken);
     }
 
     private async Task PruneHistoricalRunsIfDueAsync(CancellationToken cancellationToken)
@@ -212,12 +266,13 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
         await _store.PruneHistoricalRunsAsync(completedBeforeUtc, batchSize, cancellationToken);
     }
 
-    private async Task ExecuteRunAsync(JobRunRecord run, CancellationToken cancellationToken)
+    private async Task ExecuteRunAsync(JobRunRecord run, CancellationToken executionToken, CancellationToken cancellationToken)
     {
         using var activity = DurableStackTelemetry.ActivitySource.StartActivity("durablestack.job.execute");
         activity?.SetTag("durablestack.run_id", run.Id);
         activity?.SetTag("durablestack.job_name", run.JobName);
         activity?.SetTag("durablestack.attempt", run.Attempt);
+        activity?.SetTag("durablestack.fencing_token", run.FencingToken);
         activity?.SetTag("durablestack.worker_name", _options.WorkerName);
 
         try
@@ -229,8 +284,8 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
                 cancellationToken);
             DurableStackTelemetry.JobsStarted.Add(1);
 
-            await _runner.RunAsync(run, cancellationToken);
-            var recorded = await _store.MarkSucceededAsync(run.Id, _options.WorkerName, cancellationToken);
+            await _runner.RunAsync(run, executionToken);
+            var recorded = await MarkSucceededAsync(run, cancellationToken);
             DurableStackTelemetry.JobsSucceeded.Add(1);
 
             if (!recorded)
@@ -239,10 +294,11 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
                 // worker was executing. The current owner's state is authoritative, so no
                 // success event is emitted for this (duplicate) execution.
                 _logger?.LogWarning(
-                    "DurableStack run completed but this worker no longer held its lease; the outcome was not recorded. RunId={RunId} JobName={JobName} Attempt={Attempt}",
+                    "DurableStack run completed but this attempt no longer held its lease; the outcome was discarded. RunId={RunId} JobName={JobName} Attempt={Attempt} FencingToken={FencingToken}",
                     run.Id,
                     run.JobName,
-                    run.Attempt);
+                    run.Attempt,
+                    run.FencingToken);
                 return;
             }
 
@@ -254,6 +310,19 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
                     run,
                     durationMs: duration.TotalMilliseconds),
                 cancellationToken);
+        }
+        catch (DurableStackLeaseLostException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The attempt was stopped because it lost (or could not prove) its lease. Record
+            // nothing: the run belongs to whichever attempt holds the lease now, or it will
+            // be reclaimed once the lease expires.
+            _logger?.LogWarning(
+                "DurableStack attempt stopped after losing its lease ({Reason}); no outcome was recorded. RunId={RunId} JobName={JobName} Attempt={Attempt} FencingToken={FencingToken}",
+                ex.Reason,
+                run.Id,
+                run.JobName,
+                run.Attempt,
+                run.FencingToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -272,7 +341,7 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
             var failedAt = DateTimeOffset.UtcNow;
             var shouldRetry = run.Attempt < run.MaxAttempts;
             DateTimeOffset? retryAt = shouldRetry ? DateTimeOffset.UtcNow.Add(CalculateRetryDelay(run)) : null;
-            var recorded = await _store.MarkFailedAsync(run.Id, _options.WorkerName, ex, shouldRetry, retryAt, cancellationToken);
+            var recorded = await MarkFailedAsync(run, ex, shouldRetry, retryAt, cancellationToken);
             DurableStackTelemetry.JobsFailed.Add(1);
 
             if (!recorded)
@@ -282,10 +351,11 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
                 // and a stale retry event here would corrupt the run's timeline.
                 _logger?.LogWarning(
                     ex,
-                    "DurableStack run failed on this worker but its lease was no longer held; the failure was not recorded. RunId={RunId} JobName={JobName} Attempt={Attempt}",
+                    "DurableStack run failed but this attempt no longer held its lease; the failure was discarded. RunId={RunId} JobName={JobName} Attempt={Attempt} FencingToken={FencingToken}",
                     run.Id,
                     run.JobName,
-                    run.Attempt);
+                    run.Attempt,
+                    run.FencingToken);
                 return;
             }
 
@@ -373,6 +443,40 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
                     @event.EventType,
                     @event.RunId);
             }
+        }
+    }
+
+    private sealed class LocalExecution : IDisposable
+    {
+        private readonly CancellationTokenSource _cts;
+
+        public LocalExecution(JobRunRecord run, CancellationToken hostToken)
+        {
+            Run = run;
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(hostToken);
+        }
+
+        public JobRunRecord Run { get; }
+
+        public CancellationToken Token => _cts.Token;
+
+        public void CancelSuperseded()
+        {
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (AggregateException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Dispose();
         }
     }
 }

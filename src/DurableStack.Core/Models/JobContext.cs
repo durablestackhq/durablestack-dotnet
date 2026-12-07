@@ -21,9 +21,26 @@ public sealed class JobContext
 
     /// <summary>
     /// The 1-based attempt number of this execution; values above 1 indicate a retry after
-    /// an earlier failure or an expired lease.
+    /// an earlier failure or an expired lease. Use <see cref="FencingToken"/>, not this
+    /// value, to order attempts.
     /// </summary>
     public int Attempt { get; init; }
+
+    /// <summary>
+    /// Token of the lease this attempt holds. A new value is issued on every claim, so it
+    /// identifies this attempt exactly; DurableStack fences its own renew and completion
+    /// writes with it. Treat it as opaque.
+    /// </summary>
+    public Guid LeaseToken { get; init; }
+
+    /// <summary>
+    /// Monotonically increasing fencing token for this run. Every claim (first attempt,
+    /// retry, or reclaim of an expired lease) gets a strictly higher value than the claim
+    /// before it. Record it alongside side effects and reject writes that carry a lower
+    /// value than the highest one already recorded, so a stale attempt cannot overwrite
+    /// work done by a newer one.
+    /// </summary>
+    public long FencingToken { get; init; }
 
     /// <summary>
     /// The UTC time the run was due to execute. Actual start time can be later, depending on

@@ -107,6 +107,16 @@ public sealed class LeaseHeartbeatJobRunnerTests
             return _extendLease(attempt);
         }
 
+        public Task<bool> ExtendLeaseAsync(Guid runId, Guid leaseToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
+        {
+            var attempt = Interlocked.Increment(ref _extendAttempts);
+            return _extendLease(attempt);
+        }
+
+        public Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<bool> MarkFailedAsync(Guid runId, Guid leaseToken, Exception exception, bool retry, DateTimeOffset? retryAtUtc, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task<Guid> EnqueueAsync(string jobName, string jobType, string? payloadJson, DateTimeOffset scheduledForUtc, int maxAttempts, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<IReadOnlyList<JobRunRecord>> ClaimDueRunsAsync(string workerName, int batchSize, TimeSpan leaseDuration, CancellationToken cancellationToken) => throw new NotSupportedException();

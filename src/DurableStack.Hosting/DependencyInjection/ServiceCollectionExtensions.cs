@@ -473,6 +473,9 @@ public static class ServiceCollectionExtensions
             options.LeaseDuration = TimeSpan.FromSeconds(30);
         }
 
+        // Fail fast on lease timing that could let a stalled renewal outlive the lease.
+        options.ValidateLeaseSettings();
+
         if (options.ClaimBatchSize <= 0)
         {
             options.ClaimBatchSize = 5;

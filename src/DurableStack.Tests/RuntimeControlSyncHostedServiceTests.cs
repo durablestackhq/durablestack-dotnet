@@ -454,6 +454,9 @@ public sealed class RuntimeControlSyncHostedServiceTests
         public Task UpdateRecurringNextRunAsync(string jobName, DateTimeOffset nextRunAtUtc, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<bool> TryMaterializeRecurringRunAsync(RecurringJobState recurring, DurableJobRegistration registration, DateTimeOffset nextRunAtUtc, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<bool> ExtendLeaseAsync(Guid runId, string workerName, TimeSpan leaseDuration, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<bool> ExtendLeaseAsync(Guid runId, Guid leaseToken, TimeSpan leaseDuration, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<bool> MarkFailedAsync(Guid runId, Guid leaseToken, Exception exception, bool retry, DateTimeOffset? retryAtUtc, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private sealed class RuntimeControlResponse

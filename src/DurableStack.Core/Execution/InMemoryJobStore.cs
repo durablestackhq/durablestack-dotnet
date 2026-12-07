@@ -79,6 +79,7 @@ public sealed class InMemoryJobStore : IDurableJobStore
                 run.Status = "failed";
                 run.CompletedAtUtc = now;
                 run.LeaseOwner = null;
+                run.LeaseToken = null;
                 run.LeaseUntilUtc = null;
                 run.ErrorMessage = "Lease expired with no attempts remaining; the worker likely crashed during execution.";
             }
@@ -94,12 +95,17 @@ public sealed class InMemoryJobStore : IDurableJobStore
 
             foreach (var run in due)
             {
+                var reclaimed = run.Status == "leased";
                 run.Status = "leased";
+                run.LeaseToken = Guid.NewGuid();
+                run.FencingToken += 1;
                 run.LeaseOwner = workerName;
                 run.LeaseUntilUtc = now.Add(leaseDuration);
                 run.StartedAtUtc ??= now;
                 run.Attempt += 1;
-                claimed.Add(Clone(run));
+                var snapshot = Clone(run);
+                snapshot.ReclaimedExpiredLease = reclaimed;
+                claimed.Add(snapshot);
             }
         }
 
@@ -109,9 +115,20 @@ public sealed class InMemoryJobStore : IDurableJobStore
     /// <inheritdoc />
     public Task<bool> MarkSucceededAsync(Guid runId, string workerName, CancellationToken cancellationToken)
     {
+        return MarkSucceededCore(runId, run => string.Equals(run.LeaseOwner, workerName, StringComparison.Ordinal));
+    }
+
+    /// <inheritdoc />
+    public Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken)
+    {
+        return MarkSucceededCore(runId, run => run.LeaseToken == leaseToken);
+    }
+
+    private Task<bool> MarkSucceededCore(Guid runId, Func<JobRunRecord, bool> ownsLease)
+    {
         lock (_gate)
         {
-            if (!HoldsLease(runId, workerName, out var run))
+            if (!HoldsLease(runId, ownsLease, out var run))
             {
                 return Task.FromResult(false);
             }
@@ -119,6 +136,7 @@ public sealed class InMemoryJobStore : IDurableJobStore
             run.Status = "succeeded";
             run.CompletedAtUtc = DateTimeOffset.UtcNow;
             run.LeaseOwner = null;
+            run.LeaseToken = null;
             run.LeaseUntilUtc = null;
             run.ErrorMessage = null;
             return Task.FromResult(true);
@@ -143,6 +161,7 @@ public sealed class InMemoryJobStore : IDurableJobStore
             run.Status = "failed";
             run.CompletedAtUtc = DateTimeOffset.UtcNow;
             run.LeaseOwner = null;
+            run.LeaseToken = null;
             run.LeaseUntilUtc = null;
             run.ErrorMessage = "Run was cancelled.";
             return Task.FromResult(true);
@@ -158,15 +177,38 @@ public sealed class InMemoryJobStore : IDurableJobStore
         DateTimeOffset? retryAtUtc,
         CancellationToken cancellationToken)
     {
+        return MarkFailedCore(runId, run => string.Equals(run.LeaseOwner, workerName, StringComparison.Ordinal), exception, retry, retryAtUtc);
+    }
+
+    /// <inheritdoc />
+    public Task<bool> MarkFailedAsync(
+        Guid runId,
+        Guid leaseToken,
+        Exception exception,
+        bool retry,
+        DateTimeOffset? retryAtUtc,
+        CancellationToken cancellationToken)
+    {
+        return MarkFailedCore(runId, run => run.LeaseToken == leaseToken, exception, retry, retryAtUtc);
+    }
+
+    private Task<bool> MarkFailedCore(
+        Guid runId,
+        Func<JobRunRecord, bool> ownsLease,
+        Exception exception,
+        bool retry,
+        DateTimeOffset? retryAtUtc)
+    {
         lock (_gate)
         {
-            if (!HoldsLease(runId, workerName, out var run))
+            if (!HoldsLease(runId, ownsLease, out var run))
             {
                 return Task.FromResult(false);
             }
 
             run.ErrorMessage = exception.Message;
             run.LeaseOwner = null;
+            run.LeaseToken = null;
             run.LeaseUntilUtc = null;
 
             if (retry && retryAtUtc.HasValue)
@@ -185,13 +227,13 @@ public sealed class InMemoryJobStore : IDurableJobStore
         }
     }
 
-    private bool HoldsLease(Guid runId, string workerName, out JobRunRecord run)
+    private bool HoldsLease(Guid runId, Func<JobRunRecord, bool> ownsLease, out JobRunRecord run)
     {
         // Completion writes are fenced to the lease owner so a worker whose lease was
         // reclaimed (or whose run was cancelled) cannot overwrite the new owner's state.
         if (_runs.TryGetValue(runId, out var found)
             && found.Status == "leased"
-            && string.Equals(found.LeaseOwner, workerName, StringComparison.Ordinal))
+            && ownsLease(found))
         {
             run = found;
             return true;
@@ -584,6 +626,27 @@ public sealed class InMemoryJobStore : IDurableJobStore
     }
 
     /// <inheritdoc />
+    public Task<bool> ExtendLeaseAsync(
+        Guid runId,
+        Guid leaseToken,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_runs.TryGetValue(runId, out var run)
+                && run.Status == "leased"
+                && run.LeaseToken == leaseToken)
+            {
+                run.LeaseUntilUtc = DateTimeOffset.UtcNow.Add(leaseDuration);
+                return Task.FromResult(true);
+            }
+
+            return Task.FromResult(false);
+        }
+    }
+
+    /// <inheritdoc />
     public Task<bool> TryLeaseRuntimeCommandReceiptAsync(
         string commandId,
         string workerName,
@@ -797,6 +860,8 @@ public sealed class InMemoryJobStore : IDurableJobStore
             MaxAttempts = source.MaxAttempts,
             LeaseOwner = source.LeaseOwner,
             LeaseUntilUtc = source.LeaseUntilUtc,
+            LeaseToken = source.LeaseToken,
+            FencingToken = source.FencingToken,
             PayloadJson = source.PayloadJson,
             ErrorMessage = source.ErrorMessage,
         };

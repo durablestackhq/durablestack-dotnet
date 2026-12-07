@@ -55,9 +55,19 @@ public interface IDurableJobStore
     /// Records a successful run outcome. The write is fenced: it only applies while
     /// <paramref name="workerName"/> still holds the run's lease. Returns false when the
     /// lease was lost (expired and reclaimed, or the run was cancelled), in which case
-    /// the run state is left untouched.
+    /// the run state is left untouched. Worker-name fencing cannot tell two attempts in the
+    /// same worker process apart; prefer the lease-token overload.
     /// </summary>
     Task<bool> MarkSucceededAsync(Guid runId, string workerName, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records a successful run outcome, fenced on the lease token issued by the claim
+    /// (<see cref="JobRunRecord.LeaseToken"/>). Applies only while the run is still leased
+    /// under exactly that token; returns false (leaving the run untouched) when the lease
+    /// was reclaimed, even by the same worker, or the run was cancelled. This is the
+    /// overload the processor uses.
+    /// </summary>
+    Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken);
 
     /// <summary>
     /// Cancels a run that has not yet completed, recording it as failed with a cancellation
@@ -75,6 +85,19 @@ public interface IDurableJobStore
     Task<bool> MarkFailedAsync(
         Guid runId,
         string workerName,
+        Exception exception,
+        bool retry,
+        DateTimeOffset? retryAtUtc,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records a failed run outcome (rescheduling it when <paramref name="retry"/> is set),
+    /// fenced on the lease token issued by the claim. Returns false and leaves the run
+    /// untouched when the run is no longer leased under <paramref name="leaseToken"/>.
+    /// </summary>
+    Task<bool> MarkFailedAsync(
+        Guid runId,
+        Guid leaseToken,
         Exception exception,
         bool retry,
         DateTimeOffset? retryAtUtc,
@@ -267,11 +290,25 @@ public interface IDurableJobStore
     /// <summary>
     /// Extends the lease on a run this worker owns. Returns false when the lease is no
     /// longer held by <paramref name="workerName"/> — the caller should stop executing
-    /// the run, because another worker may have reclaimed it.
+    /// the run, because another worker may have reclaimed it. Worker-name fencing cannot
+    /// detect a reclaim by the same worker process; prefer the lease-token overload.
     /// </summary>
     Task<bool> ExtendLeaseAsync(
         Guid runId,
         string workerName,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Extends the lease identified by <paramref name="leaseToken"/>. Returns false when
+    /// the run is no longer leased under that token (reclaimed, completed, or cancelled);
+    /// the caller must stop executing immediately. This is the overload the lease renewal
+    /// loop uses; unlike the worker-name overload it also detects a reclaim by the same
+    /// worker process.
+    /// </summary>
+    Task<bool> ExtendLeaseAsync(
+        Guid runId,
+        Guid leaseToken,
         TimeSpan leaseDuration,
         CancellationToken cancellationToken);
 

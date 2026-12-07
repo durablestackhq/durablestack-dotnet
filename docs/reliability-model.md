@@ -16,20 +16,23 @@ Examples:
 
 ## Run execution model
 
-- workers claim only `pending` runs that are due
-- a claim increments attempt and sets lease ownership
-- while a run is executing, the owning worker periodically extends lease expiry
-- successful completion marks `succeeded` and clears lease
+- workers claim `pending` runs that are due, plus `leased` runs whose lease has expired
+- a claim increments attempt and the fencing token, and issues a new lease token
+- while a run is executing, the attempt renews its lease, fenced on its lease token
+- if a renewal finds the lease gone, or no renewal is confirmed before the local deadline, the attempt's cancellation token is cancelled
+- successful completion marks `succeeded` and clears lease (only for the attempt holding the current lease token)
 - failure marks `pending` with retry schedule, or `failed` when attempts are exhausted
 
-If a worker crashes or stops extending lease before completion, another worker can reclaim the run after lease expiry.
+If a worker crashes or stops extending lease before completion, any worker (including the same process) can reclaim the run after lease expiry. Every node competes for due runs on each poll; there is no coordinating node.
+
+See [Lease fencing and lease-loss cancellation](lease-fencing.md) for the lease token, fencing token, renewal timing, and how to fence your own side effects.
 
 ## LeaseDuration guidance
 
 `DurableStackOptions.LeaseDuration` should be longer than expected transient pauses (GC, brief CPU contention, short network hiccups).
 
 - set lease duration comfortably above normal runtime jitter
-- lease heartbeat extends active leases roughly every half lease duration
+- lease renewal runs every `LeaseRenewalInterval` (default: a third of the lease) and retries failures until the local deadline (see [lease fencing](lease-fencing.md))
 - for long-running jobs, use a lease duration that avoids frequent near-expiry windows
 
 Practical starting point:
