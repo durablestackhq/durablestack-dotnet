@@ -36,6 +36,7 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
     private readonly object _inFlightGate = new();
     private readonly HashSet<Task> _inFlightRuns = new();
     private readonly ConcurrentDictionary<Guid, LocalExecution> _localExecutions = new();
+    private readonly TimeProvider _timeProvider;
     private DateTimeOffset _nextRetentionSweepAtUtc = DateTimeOffset.MinValue;
 
     /// <summary>
@@ -58,6 +59,34 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
         IEnumerable<IDurableStackEventSink> eventSinks,
         DurableStackEventFactory eventFactory,
         ILogger<DurableStackProcessor>? logger = null)
+        : this(store, registry, runner, recurringScheduler, options, eventSinks, eventFactory, logger, TimeProvider.System)
+    {
+    }
+
+    /// <summary>
+    /// Creates a processor that reads the monotonic clock used to anchor local lease deadlines
+    /// from <paramref name="timeProvider"/>. It must be the same provider the lease renewal
+    /// runner uses.
+    /// </summary>
+    /// <param name="store">Store that runs are claimed from and completion outcomes are written to.</param>
+    /// <param name="registry">Registry consulted for per-job retry behavior.</param>
+    /// <param name="runner">Runner that executes each claimed run (typically wrapped by <see cref="LeaseHeartbeatJobRunner"/>).</param>
+    /// <param name="recurringScheduler">Scheduler that materializes due recurring runs at the start of each cycle.</param>
+    /// <param name="options">Configuration for polling, leasing, concurrency, retries, and retention.</param>
+    /// <param name="eventSinks">Sinks that receive lifecycle events; failures are isolated per sink.</param>
+    /// <param name="eventFactory">Factory that stamps common fields onto emitted events.</param>
+    /// <param name="logger">Optional logger for execution and fencing diagnostics.</param>
+    /// <param name="timeProvider">Monotonic clock used to timestamp claim calls.</param>
+    public DurableStackProcessor(
+        IDurableJobStore store,
+        IDurableJobRegistry registry,
+        IDurableJobRunner runner,
+        IRecurringJobScheduler recurringScheduler,
+        DurableStackOptions options,
+        IEnumerable<IDurableStackEventSink> eventSinks,
+        DurableStackEventFactory eventFactory,
+        ILogger<DurableStackProcessor>? logger,
+        TimeProvider timeProvider)
     {
         _store = store;
         _registry = registry;
@@ -67,6 +96,7 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
         _eventSinks = eventSinks.ToList();
         _eventFactory = eventFactory;
         _logger = logger;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
     /// <inheritdoc />
@@ -90,6 +120,10 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
 
         var claimCount = Math.Max(1, Math.Min(_options.ClaimBatchSize, availableExecutionSlots));
 
+        // Anchor for the local lease deadline: taken before the claim is issued, so it is
+        // never later than the moment the store granted the lease.
+        var claimIssuedTimestamp = _timeProvider.GetTimestamp();
+
         var claimed = await _store.ClaimDueRunsAsync(
             _options.WorkerName,
             claimCount,
@@ -103,6 +137,8 @@ public sealed class DurableStackProcessor : IDurableStackProcessor, IInFlightRun
 
         foreach (var run in claimed)
         {
+            run.ClaimIssuedTimestamp = claimIssuedTimestamp;
+
             if (run.ReclaimedExpiredLease)
             {
                 DurableStackTelemetry.LeasesReclaimed.Add(1);

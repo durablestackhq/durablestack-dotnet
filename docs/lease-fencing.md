@@ -64,7 +64,9 @@ The lease renewal runner cancels the job's token immediately when:
    attempt's lease token (reclaimed, completed, or cancelled).
 2. **Deadline exceeded**: no renewal has been confirmed before the local deadline
    `last confirmed renewal start + LeaseDuration - LeaseSafetyMargin`, measured on a
-   monotonic clock. The deadline is a separate timer, so a renewal call that hangs cannot
+   monotonic clock. Before the first confirmed renewal, the anchor is the timestamp taken
+   just before the claim call was issued, so time spent between the claim and the start of
+   the job counts against the lease. The deadline is a separate timer, so a renewal call that hangs cannot
    postpone it. This cancels the attempt before another worker can reclaim the run.
 
 The runner then throws `DurableStackLeaseLostException` (derives from
@@ -130,3 +132,10 @@ and `MarkFailedAsync`. A custom store must generate a new `LeaseToken` and incre
 `WHERE id = @id AND status = 'leased' AND lease_token = @lease_token`. If a store returns runs
 without a lease token, the runner falls back to worker-name renewal and logs a warning;
 that fallback cannot detect a reclaim by the same process.
+
+## Upgrading from 1.x
+
+Stop all 1.x workers before upgrading to 2.0.0. Rolling upgrades are not supported: a 1.x
+worker does not issue a new lease token when it claims a run, and its renew and completion
+writes check only the worker name, so it can still run a job twice alongside 2.x workers
+that share the same tables.

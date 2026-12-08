@@ -100,6 +100,14 @@ public sealed class JobRunRecord
     public bool ReclaimedExpiredLease { get; set; }
 
     /// <summary>
+    /// Monotonic timestamp (<see cref="TimeProvider.GetTimestamp"/>) taken just before the
+    /// claim call that returned this record. The local lease deadline is measured from it, so
+    /// time spent between the claim and the start of the job counts against the lease. Null
+    /// on records that did not come from a claim made by this process.
+    /// </summary>
+    public long? ClaimIssuedTimestamp { get; set; }
+
+    /// <summary>
     /// JSON-serialized job arguments captured at enqueue time; null for jobs without a
     /// payload.
     /// </summary>

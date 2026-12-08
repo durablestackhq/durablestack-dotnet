@@ -601,7 +601,8 @@ public static class ServiceCollectionExtensions
                 provider.GetRequiredService<DefaultDurableJobRunner>(),
                 provider.GetRequiredService<IDurableJobStore>(),
                 provider.GetRequiredService<DurableStackOptions>(),
-                provider.GetService<ILogger<LeaseHeartbeatJobRunner>>()));
+                provider.GetService<ILogger<LeaseHeartbeatJobRunner>>(),
+                provider.GetService<TimeProvider>() ?? TimeProvider.System));
         services.AddSingleton<IRecurringJobScheduler, RecurringJobScheduler>();
         services.AddSingleton<IRecurringJobInitializer, RecurringJobInitializer>();
         services.AddSingleton<IDurableScheduleAdminService, DurableScheduleAdminService>();

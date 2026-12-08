@@ -862,6 +862,7 @@ public sealed class InMemoryJobStore : IDurableJobStore
             LeaseUntilUtc = source.LeaseUntilUtc,
             LeaseToken = source.LeaseToken,
             FencingToken = source.FencingToken,
+            ClaimIssuedTimestamp = source.ClaimIssuedTimestamp,
             PayloadJson = source.PayloadJson,
             ErrorMessage = source.ErrorMessage,
         };

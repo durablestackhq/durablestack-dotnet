@@ -266,6 +266,135 @@ public sealed class LeaseRenewalTests
         Assert.Equal(2, run.Attempt);
     }
 
+    [Fact]
+    public async Task Processor_passes_the_claim_lease_token_to_the_success_write()
+    {
+        var inner = new InMemoryJobStore();
+        var store = new CompletionRecordingStore(inner);
+        var (processor, options) = BuildProcessor(store, new RecordingJob(), releaseImmediately: true);
+
+        var runId = await inner.EnqueueAsync("migrate", nameof(RecordingJob), null, DateTimeOffset.UtcNow, 5, CancellationToken.None);
+        await processor.ProcessOnceAsync(CancellationToken.None);
+        await processor.DrainInFlightRunsAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var token = Assert.Single(store.SucceededTokenCalls);
+        Assert.NotEqual(Guid.Empty, token);
+        Assert.Empty(store.SucceededWorkerNameCalls);
+
+        var run = await inner.GetRunAsync(runId, CancellationToken.None);
+        Assert.Equal("succeeded", run!.Status);
+    }
+
+    [Fact]
+    public async Task Processor_passes_the_claim_lease_token_to_the_failure_write()
+    {
+        var inner = new InMemoryJobStore();
+        var store = new CompletionRecordingStore(inner);
+        var (processor, options) = BuildProcessor(store, new ThrowingJob(), releaseImmediately: true);
+
+        await inner.EnqueueAsync("migrate", nameof(ThrowingJob), null, DateTimeOffset.UtcNow, 1, CancellationToken.None);
+        await processor.ProcessOnceAsync(CancellationToken.None);
+        await processor.DrainInFlightRunsAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var token = Assert.Single(store.FailedTokenCalls);
+        Assert.NotEqual(Guid.Empty, token);
+        Assert.Empty(store.FailedWorkerNameCalls);
+    }
+
+    [Fact]
+    public async Task Local_deadline_counts_time_spent_between_the_claim_and_the_job_start()
+    {
+        // Lease 600 ms -> local deadline 400 ms after the claim was issued.
+        var time = new FakeTimerSource();
+        var inner = new InMemoryJobStore();
+        var job = new CancellableJob(time);
+
+        // Renewals fail, so nothing pushes the deadline out.
+        var store = new CompletionRecordingStore(inner) { FailRenewals = true };
+
+        // A slow event sink: publishing the JobClaimed event takes 150 ms of (fake) time.
+        var sink = new AdvancingEventSink(time, DurableStackEventTypes.JobClaimed, TimeSpan.FromMilliseconds(150));
+
+        var registry = new DurableStackJobRegistry(new[]
+        {
+            new DurableJobRegistration { JobName = "deadline", JobType = typeof(RecordingJob), MaxAttempts = 5 },
+        });
+        var options = new DurableStackOptions { WorkerName = "w", LeaseDuration = Lease };
+        options.Eventing.TenantId = "tenant-alpha";
+        options.Eventing.ServiceName = "durable-stack-tests";
+        var services = new ServiceCollection();
+        using var provider = services.BuildServiceProvider();
+        var heartbeat = new LeaseHeartbeatJobRunner(job, store, options, null, time);
+        var processor = new DurableStackProcessor(store, registry, heartbeat, new NoOpScheduler(), options, new IDurableStackEventSink[] { sink }, new DurableStackEventFactory(options), null, time);
+
+        var claimedAt = time.GetTimestamp();
+        await inner.EnqueueAsync("deadline", nameof(RecordingJob), null, DateTimeOffset.UtcNow, 5, CancellationToken.None);
+        await processor.ProcessOnceAsync(CancellationToken.None);
+        await job.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // 150 ms already elapsed since the claim: advance to 10 ms before the 400 ms deadline.
+        Assert.Equal(TimeSpan.FromMilliseconds(150), time.GetElapsedTime(claimedAt));
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(240));
+        Assert.False(job.Cancelled.Task.IsCompleted, "cancelled before the local deadline");
+
+        await AdvanceAsync(time, TimeSpan.FromMilliseconds(10));
+        await job.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(TimeSpan.FromMilliseconds(400), time.GetElapsedTime(claimedAt, job.CancelledAt!.Value));
+    }
+
+    private static (DurableStackProcessor Processor, DurableStackOptions Options) BuildProcessor(IDurableJobStore store, object job, bool releaseImmediately)
+    {
+        var jobType = job.GetType();
+        var registry = new DurableStackJobRegistry(new[]
+        {
+            new DurableJobRegistration { JobName = "migrate", JobType = jobType, MaxAttempts = 5 },
+        });
+        var options = new DurableStackOptions { WorkerName = "completion-worker", ClaimBatchSize = 10, LeaseDuration = TimeSpan.FromSeconds(30) };
+        options.Eventing.TenantId = "tenant-alpha";
+        options.Eventing.ServiceName = "durable-stack-tests";
+        var services = new ServiceCollection();
+        services.AddSingleton(jobType, job);
+        var provider = services.BuildServiceProvider();
+        var runner = new DefaultDurableJobRunner(provider, provider.GetRequiredService<IServiceScopeFactory>(), registry, options);
+        var processor = new DurableStackProcessor(store, registry, runner, new NoOpScheduler(), options, Array.Empty<IDurableStackEventSink>(), new DurableStackEventFactory(options));
+        if (releaseImmediately && job is RecordingJob recording)
+        {
+            recording.Release.TrySetResult();
+        }
+
+        return (processor, options);
+    }
+
+    private sealed class ThrowingJob : IDurableJob
+    {
+        public Task ExecuteAsync(JobContext context, CancellationToken cancellationToken) => throw new InvalidOperationException("job failed");
+    }
+
+    /// <summary>Event sink that advances fake time when an event of the given type is published.</summary>
+    private sealed class AdvancingEventSink : IDurableStackEventSink
+    {
+        private readonly FakeTimerSource _time;
+        private readonly string _eventType;
+        private readonly TimeSpan _by;
+
+        public AdvancingEventSink(FakeTimerSource time, string eventType, TimeSpan by)
+        {
+            _time = time;
+            _eventType = eventType;
+            _by = by;
+        }
+
+        public Task PublishAsync(DurableStackEvent @event, CancellationToken cancellationToken = default)
+        {
+            if (@event.EventType == _eventType)
+            {
+                _time.Advance(_by);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
     private static void AssertCancelled(CancellableJob job, Task runTask, ScriptedLeaseStore store, ListLogger<LeaseHeartbeatJobRunner> logger)
     {
         Assert.True(
@@ -585,5 +714,100 @@ public sealed class LeaseRenewalTests
         public Task<bool> MarkRuntimeCommandFailedAsync(string commandId, string workerName, DateTimeOffset recordedAtUtc, DateTimeOffset completedAtUtc, string? errorCode, string? errorMessage, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<IReadOnlyList<RuntimeCommandReceiptRecord>> GetRuntimeCommandReceiptsAsync(int take, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<bool> MarkRuntimeCommandReceiptUploadedAsync(string commandId, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    /// <summary>Wraps a store and records which overload the processor used for completion writes.</summary>
+    private sealed class CompletionRecordingStore : IDurableJobStore
+    {
+        private readonly IDurableJobStore _inner;
+
+        public CompletionRecordingStore(IDurableJobStore inner)
+        {
+            _inner = inner;
+        }
+
+        public bool FailRenewals { get; set; }
+
+        public List<Guid> SucceededTokenCalls { get; } = new();
+        public List<string> SucceededWorkerNameCalls { get; } = new();
+        public List<Guid> FailedTokenCalls { get; } = new();
+        public List<string> FailedWorkerNameCalls { get; } = new();
+
+        public Task<Guid> EnqueueAsync(string jobName, string jobType, string? payloadJson, DateTimeOffset scheduledForUtc, int maxAttempts, CancellationToken cancellationToken) => _inner.EnqueueAsync(jobName, jobType, payloadJson, scheduledForUtc, maxAttempts, cancellationToken);
+
+        public Task<IReadOnlyList<JobRunRecord>> ClaimDueRunsAsync(string workerName, int batchSize, TimeSpan leaseDuration, CancellationToken cancellationToken) => _inner.ClaimDueRunsAsync(workerName, batchSize, leaseDuration, cancellationToken);
+
+        public Task<bool> MarkSucceededAsync(Guid runId, string workerName, CancellationToken cancellationToken)
+        {
+            SucceededWorkerNameCalls.Add(workerName);
+            return _inner.MarkSucceededAsync(runId, workerName, cancellationToken);
+        }
+
+        public Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken)
+        {
+            SucceededTokenCalls.Add(leaseToken);
+            return _inner.MarkSucceededAsync(runId, leaseToken, cancellationToken);
+        }
+
+        public Task<bool> CancelRunAsync(Guid runId, CancellationToken cancellationToken) => _inner.CancelRunAsync(runId, cancellationToken);
+
+        public Task<bool> MarkFailedAsync(Guid runId, string workerName, Exception exception, bool retry, DateTimeOffset? retryAtUtc, CancellationToken cancellationToken)
+        {
+            FailedWorkerNameCalls.Add(workerName);
+            return _inner.MarkFailedAsync(runId, workerName, exception, retry, retryAtUtc, cancellationToken);
+        }
+
+        public Task<bool> MarkFailedAsync(Guid runId, Guid leaseToken, Exception exception, bool retry, DateTimeOffset? retryAtUtc, CancellationToken cancellationToken)
+        {
+            FailedTokenCalls.Add(leaseToken);
+            return _inner.MarkFailedAsync(runId, leaseToken, exception, retry, retryAtUtc, cancellationToken);
+        }
+
+        public Task<JobRunRecord?> GetRunAsync(Guid runId, CancellationToken cancellationToken) => _inner.GetRunAsync(runId, cancellationToken);
+
+        public Task<IReadOnlyList<JobRunRecord>> GetRecentRunsAsync(int take, CancellationToken cancellationToken) => _inner.GetRecentRunsAsync(take, cancellationToken);
+
+        public Task<IReadOnlyList<JobRunRecord>> GetRunsAsync(CancellationToken cancellationToken) => _inner.GetRunsAsync(cancellationToken);
+
+        public Task<IReadOnlyList<JobRunRecord>> GetRunsByJobNameAsync(string jobName, int take, CancellationToken cancellationToken) => _inner.GetRunsByJobNameAsync(jobName, take, cancellationToken);
+
+        public Task<IReadOnlyList<JobRunRecord>> GetRunsByStatusAsync(string status, int take, CancellationToken cancellationToken) => _inner.GetRunsByStatusAsync(status, take, cancellationToken);
+
+        public Task<IReadOnlyList<JobRunRecord>> GetEnqueuedRunsAsync(int take, CancellationToken cancellationToken) => _inner.GetEnqueuedRunsAsync(take, cancellationToken);
+
+        public Task<Guid?> TryEnqueueIfNoActiveRunAsync(string jobName, string jobType, string? payloadJson, DateTimeOffset scheduledForUtc, int maxAttempts, CancellationToken cancellationToken) => _inner.TryEnqueueIfNoActiveRunAsync(jobName, jobType, payloadJson, scheduledForUtc, maxAttempts, cancellationToken);
+
+        public Task<IReadOnlyList<RecurringJobState>> GetRecurringJobsAsync(bool includeDisabled, CancellationToken cancellationToken) => _inner.GetRecurringJobsAsync(includeDisabled, cancellationToken);
+
+        public Task<bool> SetRecurringJobEnabledAsync(string jobName, bool enabled, DateTimeOffset? nextRunAtUtc, CancellationToken cancellationToken) => _inner.SetRecurringJobEnabledAsync(jobName, enabled, nextRunAtUtc, cancellationToken);
+
+        public Task<bool> UpdateRecurringJobScheduleAsync(string jobName, string cronExpression, string timeZone, DateTimeOffset nextRunAtUtc, CancellationToken cancellationToken) => _inner.UpdateRecurringJobScheduleAsync(jobName, cronExpression, timeZone, nextRunAtUtc, cancellationToken);
+
+        public Task<int> PruneHistoricalRunsAsync(DateTimeOffset completedBeforeUtc, int batchSize, CancellationToken cancellationToken) => _inner.PruneHistoricalRunsAsync(completedBeforeUtc, batchSize, cancellationToken);
+
+        public Task UpsertRecurringJobAsync(DurableJobRegistration registration, DateTimeOffset nextRunAtUtc, CancellationToken cancellationToken) => _inner.UpsertRecurringJobAsync(registration, nextRunAtUtc, cancellationToken);
+
+        public Task<IReadOnlyList<RecurringJobState>> GetDueRecurringJobsAsync(DateTimeOffset nowUtc, int batchSize, CancellationToken cancellationToken) => _inner.GetDueRecurringJobsAsync(nowUtc, batchSize, cancellationToken);
+
+        public Task UpdateRecurringNextRunAsync(string jobName, DateTimeOffset nextRunAtUtc, CancellationToken cancellationToken) => _inner.UpdateRecurringNextRunAsync(jobName, nextRunAtUtc, cancellationToken);
+
+        public Task<bool> TryMaterializeRecurringRunAsync(RecurringJobState recurring, DurableJobRegistration registration, DateTimeOffset nextRunAtUtc, CancellationToken cancellationToken) => _inner.TryMaterializeRecurringRunAsync(recurring, registration, nextRunAtUtc, cancellationToken);
+
+        public Task<bool> ExtendLeaseAsync(Guid runId, string workerName, TimeSpan leaseDuration, CancellationToken cancellationToken) => _inner.ExtendLeaseAsync(runId, workerName, leaseDuration, cancellationToken);
+
+        public Task<bool> ExtendLeaseAsync(Guid runId, Guid leaseToken, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+            FailRenewals ? throw new InvalidOperationException("renewal failed") : _inner.ExtendLeaseAsync(runId, leaseToken, leaseDuration, cancellationToken);
+
+        public Task<bool> TryLeaseRuntimeCommandReceiptAsync(string commandId, string workerName, TimeSpan leaseDuration, CancellationToken cancellationToken) => _inner.TryLeaseRuntimeCommandReceiptAsync(commandId, workerName, leaseDuration, cancellationToken);
+
+        public Task<bool> MarkRuntimeCommandAcknowledgedAsync(string commandId, string workerName, DateTimeOffset recordedAtUtc, CancellationToken cancellationToken) => _inner.MarkRuntimeCommandAcknowledgedAsync(commandId, workerName, recordedAtUtc, cancellationToken);
+
+        public Task<bool> MarkRuntimeCommandSucceededAsync(string commandId, string workerName, DateTimeOffset recordedAtUtc, DateTimeOffset completedAtUtc, Guid? runId, CancellationToken cancellationToken) => _inner.MarkRuntimeCommandSucceededAsync(commandId, workerName, recordedAtUtc, completedAtUtc, runId, cancellationToken);
+
+        public Task<bool> MarkRuntimeCommandFailedAsync(string commandId, string workerName, DateTimeOffset recordedAtUtc, DateTimeOffset completedAtUtc, string? errorCode, string? errorMessage, CancellationToken cancellationToken) => _inner.MarkRuntimeCommandFailedAsync(commandId, workerName, recordedAtUtc, completedAtUtc, errorCode, errorMessage, cancellationToken);
+
+        public Task<IReadOnlyList<RuntimeCommandReceiptRecord>> GetRuntimeCommandReceiptsAsync(int take, CancellationToken cancellationToken) => _inner.GetRuntimeCommandReceiptsAsync(take, cancellationToken);
+
+        public Task<bool> MarkRuntimeCommandReceiptUploadedAsync(string commandId, CancellationToken cancellationToken) => _inner.MarkRuntimeCommandReceiptUploadedAsync(commandId, cancellationToken);
     }
 }

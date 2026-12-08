@@ -19,6 +19,10 @@ Fixes a lease-fencing flaw that could run the same job twice at once.
 - `JobContext.LeaseToken` (`Guid`) and `JobContext.FencingToken` (`long`), alongside
   `RunId` and `Attempt`, for fencing application side effects.
 - `JobRunRecord.LeaseToken`, `JobRunRecord.FencingToken`, `JobRunRecord.ReclaimedExpiredLease`.
+- `JobRunRecord.ClaimIssuedTimestamp`, the monotonic timestamp taken just before the claim
+  call. The local lease deadline is measured from it, so time spent between the claim and
+  the start of the job (for example in a slow event sink) counts against the lease.
+- `DurableStackProcessor` constructor overload taking a `TimeProvider`.
 - `DurableStackOptions.LeaseRenewalInterval`, `LeaseRenewalTimeout`, `LeaseSafetyMargin`
   (and `...Seconds` aliases), `GetEffectiveLeaseRenewalInterval()`,
   `GetEffectiveLeaseRenewalTimeout()`, `GetEffectiveLeaseSafetyMargin()`, `ValidateLeaseSettings()`.
@@ -32,7 +36,7 @@ Fixes a lease-fencing flaw that could run the same job twice at once.
 ### Breaking changes
 
 - **Custom `IDurableJobStore` implementations** must implement the three new lease-token
-  overloads and return `LeaseToken`/`FencingToken` from `ClaimDueRunsAsync`
+  overloads and return `LeaseToken`/`FencingToken` from `ClaimDueRunsAsync`.
   This is a source and binary breaking change for custom stores, which is why this is a
   major version. The built-in stores are updated; applications that only run jobs do not
   need code changes beyond the items under Upgrade.
@@ -45,9 +49,14 @@ Fixes a lease-fencing flaw that could run the same job twice at once.
 
 ### Upgrade
 
-1. Update all `DurableStack.*` packages to 2.0.0 together. The schema migrates to version 5
+1. **Stop all 1.x workers before upgrading to 2.0.0. Rolling upgrades are not supported.**
+   A 1.x worker does not issue a new lease token when it claims a run, and its renew and
+   completion writes check only the worker name, so a 1.x worker running alongside 2.x
+   workers against the same tables can still run a job twice. Upgrade every worker, then
+   start them again.
+2. Update all `DurableStack.*` packages to 2.0.0 together. The schema migrates to version 5
    on startup; the new columns are additive.
-2. Honour the `CancellationToken` in long-running jobs.
-3. Use `context.FencingToken` or a `RunId`-based idempotency key for external writes. See
+3. Honour the `CancellationToken` in long-running jobs.
+4. Use `context.FencingToken` or a `RunId`-based idempotency key for external writes. See
    `docs/lease-fencing.md`.
-4. Send the `DurableStack.*` logging categories to your log sink at Warning or lower.
+5. Send the `DurableStack.*` logging categories to your log sink at Warning or lower.

@@ -120,9 +120,14 @@ public sealed class LeaseHeartbeatJobRunner : IDurableJobRunner
             _executionCts = CancellationTokenSource.CreateLinkedTokenSource(hostToken);
             _stopCts = CancellationTokenSource.CreateLinkedTokenSource(hostToken);
 
-            // The local deadline starts at the claim. It is a timer of its own, so a renewal
-            // call that never returns cannot postpone it.
-            _deadlineCts = new CancellationTokenSource(_deadlineBudget, owner._timeProvider);
+            // The local deadline is anchored at the monotonic timestamp taken just before the
+            // claim call was issued (falling back to now when the record carries none), so
+            // time spent between the claim and the start of this job counts against the
+            // lease. It is a timer of its own, so a renewal call that never returns cannot
+            // postpone it.
+            var anchor = run.ClaimIssuedTimestamp ?? owner._timeProvider.GetTimestamp();
+            var remaining = _deadlineBudget - owner._timeProvider.GetElapsedTime(anchor);
+            _deadlineCts = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, owner._timeProvider);
             _deadlineCts.Token.Register(static state => ((LeaseSession)state!).OnLocalDeadline(), this);
         }
 
