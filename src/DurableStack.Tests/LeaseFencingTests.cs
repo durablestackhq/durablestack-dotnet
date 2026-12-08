@@ -117,6 +117,84 @@ public abstract class LeaseFencingContractTests
         Assert.Contains("no attempts remaining", run.ErrorMessage);
     }
 
+    [SkippableFact]
+    public async Task Reclaim_by_the_same_worker_issues_a_new_lease_token_and_higher_fencing_token()
+    {
+        // The incident: one process reclaimed its own expired lease. Worker-name fencing
+        // could not tell the two attempts apart; the lease token must.
+        var store = await CreateStoreAsync();
+        var runId = await store.EnqueueAsync("job-a", "job-type-a", null, DateTimeOffset.UtcNow.AddSeconds(-5), 5, CancellationToken.None);
+
+        var first = Assert.Single(await store.ClaimDueRunsAsync("worker-a", 1, ShortLease, CancellationToken.None));
+        Assert.NotNull(first.LeaseToken);
+        Assert.Equal(1, first.FencingToken);
+        Assert.False(first.ReclaimedExpiredLease);
+
+        await Task.Delay(LeaseExpiryDelay);
+
+        var second = Assert.Single(await store.ClaimDueRunsAsync("worker-a", 1, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.Equal(runId, second.Id);
+        Assert.Equal(2, second.Attempt);
+        Assert.NotNull(second.LeaseToken);
+        Assert.NotEqual(first.LeaseToken, second.LeaseToken);
+        Assert.True(second.FencingToken > first.FencingToken);
+        Assert.True(second.ReclaimedExpiredLease);
+
+        var oldToken = first.LeaseToken!.Value;
+        Assert.False(await store.ExtendLeaseAsync(runId, oldToken, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.False(await store.MarkFailedAsync(runId, oldToken, new InvalidOperationException("stale"), retry: true, retryAtUtc: DateTimeOffset.UtcNow, CancellationToken.None));
+        Assert.False(await store.MarkSucceededAsync(runId, oldToken, CancellationToken.None));
+
+        var run = await store.GetRunAsync(runId, CancellationToken.None);
+        Assert.Equal("leased", run!.Status);
+        Assert.Equal(second.LeaseToken, run.LeaseToken);
+        Assert.Equal(second.FencingToken, run.FencingToken);
+
+        var newToken = second.LeaseToken!.Value;
+        Assert.True(await store.ExtendLeaseAsync(runId, newToken, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.True(await store.MarkSucceededAsync(runId, newToken, CancellationToken.None));
+
+        run = await store.GetRunAsync(runId, CancellationToken.None);
+        Assert.Equal("succeeded", run!.Status);
+        Assert.Null(run.LeaseToken);
+        Assert.Equal(second.FencingToken, run.FencingToken);
+    }
+
+    [SkippableFact]
+    public async Task Fencing_token_increases_across_retries_and_released_token_is_rejected()
+    {
+        var store = await CreateStoreAsync();
+        var runId = await store.EnqueueAsync("job-a", "job-type-a", null, DateTimeOffset.UtcNow.AddSeconds(-5), 5, CancellationToken.None);
+
+        var first = Assert.Single(await store.ClaimDueRunsAsync("worker-a", 1, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.True(await store.MarkFailedAsync(runId, first.LeaseToken!.Value, new InvalidOperationException("boom"), retry: true, retryAtUtc: DateTimeOffset.UtcNow.AddSeconds(-1), CancellationToken.None));
+
+        // The released token can no longer renew or complete.
+        Assert.False(await store.ExtendLeaseAsync(runId, first.LeaseToken.Value, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.False(await store.MarkSucceededAsync(runId, first.LeaseToken.Value, CancellationToken.None));
+
+        var second = Assert.Single(await store.ClaimDueRunsAsync("worker-b", 1, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.False(second.ReclaimedExpiredLease);
+        Assert.True(second.FencingToken > first.FencingToken);
+        Assert.NotEqual(first.LeaseToken, second.LeaseToken);
+        Assert.False(await store.MarkSucceededAsync(runId, first.LeaseToken.Value, CancellationToken.None));
+        Assert.True(await store.MarkSucceededAsync(runId, second.LeaseToken!.Value, CancellationToken.None));
+    }
+
+    [SkippableFact]
+    public async Task Lease_token_cannot_complete_a_cancelled_run()
+    {
+        var store = await CreateStoreAsync();
+        var runId = await store.EnqueueAsync("job-a", "job-type-a", null, DateTimeOffset.UtcNow.AddSeconds(-5), 3, CancellationToken.None);
+
+        var claimed = Assert.Single(await store.ClaimDueRunsAsync("worker-a", 1, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.True(await store.CancelRunAsync(runId, CancellationToken.None));
+
+        Assert.False(await store.ExtendLeaseAsync(runId, claimed.LeaseToken!.Value, TimeSpan.FromSeconds(30), CancellationToken.None));
+        Assert.False(await store.MarkSucceededAsync(runId, claimed.LeaseToken.Value, CancellationToken.None));
+        Assert.Equal("failed", (await store.GetRunAsync(runId, CancellationToken.None))!.Status);
+    }
+
     protected static string UniquePrefix(string tag)
     {
         // Must satisfy the 16-character DatabaseTablePrefix limit.

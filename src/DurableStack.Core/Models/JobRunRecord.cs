@@ -77,6 +77,37 @@ public sealed class JobRunRecord
     public DateTimeOffset? LeaseUntilUtc { get; set; }
 
     /// <summary>
+    /// Opaque token identifying the current lease. A fresh value is generated on every
+    /// claim, including a reclaim of an expired lease by the same worker, so an earlier
+    /// attempt can never pass a fence keyed on this token. Null when the run is not leased
+    /// (or on rows written before the token existed).
+    /// </summary>
+    public Guid? LeaseToken { get; set; }
+
+    /// <summary>
+    /// Monotonically increasing fencing token for this run: incremented atomically on every
+    /// claim and never reused or decreased. A higher value always means a later claim, so
+    /// downstream systems can reject writes that carry a lower value than the last one they
+    /// recorded. 0 before the first claim.
+    /// </summary>
+    public long FencingToken { get; set; }
+
+    /// <summary>
+    /// True on a record returned by a claim when that claim took over a lease that had
+    /// expired (the previous attempt did not complete or renew in time). Always false on
+    /// records returned by queries.
+    /// </summary>
+    public bool ReclaimedExpiredLease { get; set; }
+
+    /// <summary>
+    /// Monotonic timestamp (<see cref="TimeProvider.GetTimestamp"/>) taken just before the
+    /// claim call that returned this record. The local lease deadline is measured from it, so
+    /// time spent between the claim and the start of the job counts against the lease. Null
+    /// on records that did not come from a claim made by this process.
+    /// </summary>
+    public long? ClaimIssuedTimestamp { get; set; }
+
+    /// <summary>
     /// JSON-serialized job arguments captured at enqueue time; null for jobs without a
     /// payload.
     /// </summary>

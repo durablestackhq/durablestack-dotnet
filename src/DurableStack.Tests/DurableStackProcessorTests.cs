@@ -237,7 +237,9 @@ public sealed class DurableStackProcessorTests
         {
             WorkerName = "test-worker",
             ClaimBatchSize = 10,
-            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            // Fast renewals, but a lenient local deadline so a loaded CI machine cannot trip it.
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             RetryDelay = TimeSpan.FromMilliseconds(50),
         };
 

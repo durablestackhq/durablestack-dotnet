@@ -148,8 +148,8 @@ public sealed class DurableStackOptions
 
     /// <summary>
     /// How long a claimed run stays exclusively owned before other workers may reclaim it.
-    /// Defaults to 30 seconds. The heartbeat runner extends the lease while a job executes,
-    /// so this bounds crash detection time rather than maximum job duration.
+    /// Defaults to 30 seconds. The lease renewal runner extends the lease while a job
+    /// executes, so this bounds crash detection time rather than maximum job duration.
     /// </summary>
     public TimeSpan LeaseDuration { get; set; } = DefaultLeaseDuration;
 
@@ -162,6 +162,145 @@ public sealed class DurableStackOptions
     {
         get => LeaseDuration.TotalSeconds;
         set => LeaseDuration = value > 0 ? TimeSpan.FromSeconds(value) : DefaultLeaseDuration;
+    }
+
+    /// <summary>
+    /// How often a running job's lease is renewed. Null (the default) means one third of
+    /// <see cref="LeaseDuration"/> (10 seconds for the 30-second default lease). Must be
+    /// positive and leave room for <see cref="LeaseRenewalTimeout"/> and retries before the
+    /// local deadline; see <see cref="ValidateLeaseSettings"/>.
+    /// </summary>
+    public TimeSpan? LeaseRenewalInterval { get; set; }
+
+    /// <summary>
+    /// Configuration-binding alias for <see cref="LeaseRenewalInterval"/>, in seconds.
+    /// </summary>
+    public double? LeaseRenewalIntervalSeconds
+    {
+        get => LeaseRenewalInterval?.TotalSeconds;
+        set => LeaseRenewalInterval = value.HasValue ? TimeSpan.FromSeconds(value.Value) : null;
+    }
+
+    /// <summary>
+    /// Maximum time a single lease renewal call may take before it is abandoned as stalled
+    /// and retried. Null (the default) means half the effective renewal interval (5 seconds
+    /// by default). Must be positive and no longer than the renewal interval.
+    /// </summary>
+    public TimeSpan? LeaseRenewalTimeout { get; set; }
+
+    /// <summary>
+    /// Configuration-binding alias for <see cref="LeaseRenewalTimeout"/>, in seconds.
+    /// </summary>
+    public double? LeaseRenewalTimeoutSeconds
+    {
+        get => LeaseRenewalTimeout?.TotalSeconds;
+        set => LeaseRenewalTimeout = value.HasValue ? TimeSpan.FromSeconds(value.Value) : null;
+    }
+
+    /// <summary>
+    /// How long before this worker's own view of the lease expiry it gives up and cancels
+    /// the job when no renewal has been confirmed. The local deadline is the start of the
+    /// last confirmed renewal (or the claim) plus <see cref="LeaseDuration"/> minus this
+    /// margin, measured on a monotonic clock, so the job is cancelled before another worker
+    /// can reclaim the run. Null (the default) means the larger of the effective renewal
+    /// interval and one quarter of <see cref="LeaseDuration"/> (10 seconds by default, so
+    /// the local deadline is 20 seconds after the last confirmed renewal).
+    /// </summary>
+    public TimeSpan? LeaseSafetyMargin { get; set; }
+
+    /// <summary>
+    /// Configuration-binding alias for <see cref="LeaseSafetyMargin"/>, in seconds.
+    /// </summary>
+    public double? LeaseSafetyMarginSeconds
+    {
+        get => LeaseSafetyMargin?.TotalSeconds;
+        set => LeaseSafetyMargin = value.HasValue ? TimeSpan.FromSeconds(value.Value) : null;
+    }
+
+    /// <summary>
+    /// The renewal interval in effect: <see cref="LeaseRenewalInterval"/> when set,
+    /// otherwise one third of <see cref="LeaseDuration"/>.
+    /// </summary>
+    public TimeSpan GetEffectiveLeaseRenewalInterval()
+    {
+        return LeaseRenewalInterval ?? TimeSpan.FromTicks(LeaseDuration.Ticks / 3);
+    }
+
+    /// <summary>
+    /// The per-call renewal timeout in effect: <see cref="LeaseRenewalTimeout"/> when set,
+    /// otherwise half the effective renewal interval.
+    /// </summary>
+    public TimeSpan GetEffectiveLeaseRenewalTimeout()
+    {
+        return LeaseRenewalTimeout ?? TimeSpan.FromTicks(GetEffectiveLeaseRenewalInterval().Ticks / 2);
+    }
+
+    /// <summary>
+    /// The local-deadline safety margin in effect: <see cref="LeaseSafetyMargin"/> when set,
+    /// otherwise max(effective renewal interval, <see cref="LeaseDuration"/> / 4).
+    /// </summary>
+    public TimeSpan GetEffectiveLeaseSafetyMargin()
+    {
+        if (LeaseSafetyMargin is { } margin)
+        {
+            return margin;
+        }
+
+        var interval = GetEffectiveLeaseRenewalInterval();
+        var quarter = TimeSpan.FromTicks(LeaseDuration.Ticks / 4);
+        return interval > quarter ? interval : quarter;
+    }
+
+    /// <summary>
+    /// Validates the lease timing settings and throws <see cref="ArgumentOutOfRangeException"/>
+    /// when they are inconsistent. Rules: every value is positive; the renewal timeout is
+    /// no longer than the renewal interval; the safety margin is shorter than the lease;
+    /// and the first renewal plus one full call timeout must finish before the local
+    /// deadline (<c>interval + timeout &lt;= lease - margin</c>), which leaves room for
+    /// retries. The defaults (interval = lease/3, timeout = interval/2, margin =
+    /// max(interval, lease/4)) always pass. Called at startup by <c>AddDurableStack</c> and
+    /// by the lease renewal runner.
+    /// </summary>
+    public void ValidateLeaseSettings()
+    {
+        var lease = LeaseDuration;
+        var interval = GetEffectiveLeaseRenewalInterval();
+        var timeout = GetEffectiveLeaseRenewalTimeout();
+        var margin = GetEffectiveLeaseSafetyMargin();
+
+        if (lease <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(LeaseDuration), lease, "LeaseDuration must be positive.");
+        }
+
+        if (interval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(LeaseRenewalInterval), interval, "LeaseRenewalInterval must be positive.");
+        }
+
+        if (timeout <= TimeSpan.Zero || timeout > interval)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(LeaseRenewalTimeout),
+                timeout,
+                $"LeaseRenewalTimeout must be positive and no longer than the renewal interval ({interval}).");
+        }
+
+        if (margin <= TimeSpan.Zero || margin >= lease)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(LeaseSafetyMargin),
+                margin,
+                $"LeaseSafetyMargin must be positive and shorter than LeaseDuration ({lease}).");
+        }
+
+        if (interval + timeout > lease - margin)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(LeaseRenewalInterval),
+                interval,
+                $"LeaseRenewalInterval ({interval}) plus LeaseRenewalTimeout ({timeout}) must not exceed LeaseDuration ({lease}) minus LeaseSafetyMargin ({margin}); otherwise a single slow renewal could outlive the local deadline with no room to retry.");
+        }
     }
 
     /// <summary>

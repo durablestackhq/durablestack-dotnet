@@ -473,6 +473,9 @@ public static class ServiceCollectionExtensions
             options.LeaseDuration = TimeSpan.FromSeconds(30);
         }
 
+        // Fail fast on lease timing that could let a stalled renewal outlive the lease.
+        options.ValidateLeaseSettings();
+
         if (options.ClaimBatchSize <= 0)
         {
             options.ClaimBatchSize = 5;
@@ -598,7 +601,8 @@ public static class ServiceCollectionExtensions
                 provider.GetRequiredService<DefaultDurableJobRunner>(),
                 provider.GetRequiredService<IDurableJobStore>(),
                 provider.GetRequiredService<DurableStackOptions>(),
-                provider.GetService<ILogger<LeaseHeartbeatJobRunner>>()));
+                provider.GetService<ILogger<LeaseHeartbeatJobRunner>>(),
+                provider.GetService<TimeProvider>() ?? TimeProvider.System));
         services.AddSingleton<IRecurringJobScheduler, RecurringJobScheduler>();
         services.AddSingleton<IRecurringJobInitializer, RecurringJobInitializer>();
         services.AddSingleton<IDurableScheduleAdminService, DurableScheduleAdminService>();

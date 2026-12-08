@@ -28,7 +28,9 @@ public sealed class LeaseHeartbeatJobRunnerTests
         var options = new DurableStackOptions
         {
             WorkerName = "test-worker",
-            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            // Fast renewals, but a lenient local deadline so a loaded CI machine cannot trip it.
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
         };
 
         var inner = new DelegatingRunner(async (_, ct) =>
@@ -55,7 +57,9 @@ public sealed class LeaseHeartbeatJobRunnerTests
         var options = new DurableStackOptions
         {
             WorkerName = "test-worker",
-            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            // Fast renewals, but a lenient local deadline so a loaded CI machine cannot trip it.
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
         };
 
         var inner = new DelegatingRunner(async (_, ct) =>
@@ -106,6 +110,16 @@ public sealed class LeaseHeartbeatJobRunnerTests
             var attempt = Interlocked.Increment(ref _extendAttempts);
             return _extendLease(attempt);
         }
+
+        public Task<bool> ExtendLeaseAsync(Guid runId, Guid leaseToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
+        {
+            var attempt = Interlocked.Increment(ref _extendAttempts);
+            return _extendLease(attempt);
+        }
+
+        public Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<bool> MarkFailedAsync(Guid runId, Guid leaseToken, Exception exception, bool retry, DateTimeOffset? retryAtUtc, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<Guid> EnqueueAsync(string jobName, string jobType, string? payloadJson, DateTimeOffset scheduledForUtc, int maxAttempts, CancellationToken cancellationToken) => throw new NotSupportedException();
 

@@ -39,7 +39,7 @@ public sealed class SqlServerJobStore : IDurableJobStore
     // v1: initial schema. v2: drop the never-used job_locks table (sp_getapplock is
     // used instead). v3: add runtime command receipts table. v4: add uploaded marker
     // and recorded timestamp for receipt upload dedupe.
-    private const int CurrentSchemaVersion = 4;
+    private const int CurrentSchemaVersion = 5;
 
     /// <summary>
     /// Initializes the store from the configured options. Requires a SQL Server connection
@@ -200,6 +200,7 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 status = N'failed',
                 completed_at_utc = SYSUTCDATETIME(),
                 lease_owner = null,
+                lease_token = null,
                 lease_until_utc = null,
                 error_message = @error_message,
                 error_detail = null,
@@ -228,6 +229,10 @@ public sealed class SqlServerJobStore : IDurableJobStore
             set
                 status = N'leased',
                 lease_owner = @worker_name,
+                -- A fresh token on every claim (NEWID() is evaluated per row), including a
+                -- reclaim by the same worker, and a strictly increasing fencing token.
+                lease_token = NEWID(),
+                fencing_token = r.fencing_token + 1,
                 lease_until_utc = DATEADD(second, @lease_seconds, SYSUTCDATETIME()),
                 started_at_utc = ISNULL(r.started_at_utc, SYSUTCDATETIME()),
                 attempt = r.attempt + 1,
@@ -245,7 +250,10 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 inserted.max_attempts,
                 inserted.lease_owner,
                 inserted.lease_until_utc,
-                inserted.error_message
+                inserted.lease_token,
+                inserted.fencing_token,
+                inserted.error_message,
+                deleted.status as previous_status
             from {_runsTable} as r
             inner join due_runs on due_runs.id = r.id;
             """;
@@ -291,6 +299,7 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 status = N'succeeded',
                 completed_at_utc = SYSUTCDATETIME(),
                 lease_owner = null,
+                lease_token = null,
                 lease_until_utc = null,
                 error_message = null,
                 error_detail = null,
@@ -309,6 +318,35 @@ public sealed class SqlServerJobStore : IDurableJobStore
     }
 
     /// <inheritdoc />
+    public async Task<bool> MarkSucceededAsync(Guid runId, Guid leaseToken, CancellationToken cancellationToken)
+    {
+        // Fenced write: only the current lease owner may record the outcome, so a
+        // worker whose lease was reclaimed cannot overwrite the new owner's state.
+        var sql = $"""
+            update {_runsTable}
+            set
+                status = N'succeeded',
+                completed_at_utc = SYSUTCDATETIME(),
+                lease_owner = null,
+                lease_token = null,
+                lease_until_utc = null,
+                error_message = null,
+                error_detail = null,
+                updated_at_utc = SYSUTCDATETIME()
+            where id = @id
+              and status = N'leased'
+              and lease_token = @lease_token;
+            """;
+
+        var affected = await ExecuteNonQueryAsync(
+            sql,
+            cancellationToken,
+            new SqlParameter("@id", runId),
+            new SqlParameter("@lease_token", leaseToken));
+        return affected > 0;
+    }
+
+    /// <inheritdoc />
     public async Task<bool> CancelRunAsync(Guid runId, CancellationToken cancellationToken)
     {
         var sql = $"""
@@ -317,6 +355,7 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 status = N'failed',
                 completed_at_utc = SYSUTCDATETIME(),
                 lease_owner = null,
+                lease_token = null,
                 lease_until_utc = null,
                 error_message = @error_message,
                 updated_at_utc = SYSUTCDATETIME()
@@ -353,6 +392,7 @@ public sealed class SqlServerJobStore : IDurableJobStore
                     status = N'pending',
                     scheduled_for_utc = @retry_at_utc,
                     lease_owner = null,
+                    lease_token = null,
                     lease_until_utc = null,
                     error_message = @error_message,
                     error_detail = @error_detail,
@@ -380,6 +420,7 @@ public sealed class SqlServerJobStore : IDurableJobStore
                     status = N'failed',
                     completed_at_utc = SYSUTCDATETIME(),
                     lease_owner = null,
+                    lease_token = null,
                     lease_until_utc = null,
                     error_message = @error_message,
                     error_detail = @error_detail,
@@ -393,6 +434,77 @@ public sealed class SqlServerJobStore : IDurableJobStore
             [
                 new SqlParameter("@id", runId),
                 new SqlParameter("@worker_name", workerName),
+                new SqlParameter("@error_message", exception.Message),
+                new SqlParameter("@error_detail", exception.ToString()),
+            ];
+        }
+
+        var affected = await ExecuteNonQueryAsync(sql, cancellationToken, parameters.ToArray());
+        return affected > 0;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> MarkFailedAsync(
+        Guid runId,
+        Guid leaseToken,
+        Exception exception,
+        bool retry,
+        DateTimeOffset? retryAtUtc,
+        CancellationToken cancellationToken)
+    {
+        string sql;
+        List<SqlParameter> parameters;
+
+        if (retry && retryAtUtc.HasValue)
+        {
+            sql = $"""
+                update {_runsTable}
+                set
+                    status = N'pending',
+                    scheduled_for_utc = @retry_at_utc,
+                    lease_owner = null,
+                    lease_token = null,
+                    lease_until_utc = null,
+                    error_message = @error_message,
+                    error_detail = @error_detail,
+                    completed_at_utc = null,
+                    updated_at_utc = SYSUTCDATETIME()
+                where id = @id
+                  and status = N'leased'
+                  and lease_token = @lease_token;
+                """;
+
+            parameters =
+            [
+                new SqlParameter("@id", runId),
+                new SqlParameter("@lease_token", leaseToken),
+                UtcDateTime2Parameter("@retry_at_utc", retryAtUtc.Value.UtcDateTime),
+                new SqlParameter("@error_message", exception.Message),
+                new SqlParameter("@error_detail", exception.ToString()),
+            ];
+        }
+        else
+        {
+            sql = $"""
+                update {_runsTable}
+                set
+                    status = N'failed',
+                    completed_at_utc = SYSUTCDATETIME(),
+                    lease_owner = null,
+                    lease_token = null,
+                    lease_until_utc = null,
+                    error_message = @error_message,
+                    error_detail = @error_detail,
+                    updated_at_utc = SYSUTCDATETIME()
+                where id = @id
+                  and status = N'leased'
+                  and lease_token = @lease_token;
+                """;
+
+            parameters =
+            [
+                new SqlParameter("@id", runId),
+                new SqlParameter("@lease_token", leaseToken),
                 new SqlParameter("@error_message", exception.Message),
                 new SqlParameter("@error_detail", exception.ToString()),
             ];
@@ -420,6 +532,8 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where id = @id;
@@ -457,6 +571,8 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             order by scheduled_for_utc desc;
@@ -498,6 +614,8 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where job_name = @job_name
@@ -541,6 +659,8 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             order by scheduled_for_utc desc;
@@ -583,6 +703,8 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where status = @status
@@ -626,6 +748,8 @@ public sealed class SqlServerJobStore : IDurableJobStore
                 max_attempts,
                 lease_owner,
                 lease_until_utc,
+                lease_token,
+                fencing_token,
                 error_message
             from {_runsTable}
             where schedule_slot_utc is null
@@ -1069,6 +1193,34 @@ public sealed class SqlServerJobStore : IDurableJobStore
     }
 
     /// <inheritdoc />
+    public async Task<bool> ExtendLeaseAsync(
+        Guid runId,
+        Guid leaseToken,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        var leaseSeconds = Math.Max(1, (int)Math.Ceiling(leaseDuration.TotalSeconds));
+
+        var sql = $"""
+            update {_runsTable}
+            set
+                lease_until_utc = DATEADD(second, @lease_seconds, SYSUTCDATETIME()),
+                updated_at_utc = SYSUTCDATETIME()
+            where id = @id
+              and status = N'leased'
+              and lease_token = @lease_token;
+            """;
+
+        var affected = await ExecuteNonQueryAsync(
+            sql,
+            cancellationToken,
+            new SqlParameter("@id", runId),
+            new SqlParameter("@lease_token", leaseToken),
+            new SqlParameter("@lease_seconds", leaseSeconds));
+        return affected > 0;
+    }
+
+    /// <inheritdoc />
     public async Task<bool> TryLeaseRuntimeCommandReceiptAsync(
         string commandId,
         string workerName,
@@ -1402,6 +1554,11 @@ public sealed class SqlServerJobStore : IDurableJobStore
             await ExecuteMigrationStepAsync(connection, transaction, BuildRuntimeCommandReceiptUploadMarkerMigrationSql(), 4, cancellationToken);
         }
 
+        if (version < 5)
+        {
+            await ExecuteMigrationStepAsync(connection, transaction, BuildLeaseFencingMigrationSql(), 5, cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -1507,6 +1664,9 @@ public sealed class SqlServerJobStore : IDurableJobStore
             ErrorMessage = reader.IsDBNull(reader.GetOrdinal("error_message"))
                 ? null
                 : reader.GetString(reader.GetOrdinal("error_message")),
+            LeaseToken = ReadOptionalGuid(reader, "lease_token"),
+            FencingToken = ReadOptionalInt64(reader, "fencing_token"),
+            ReclaimedExpiredLease = ReadOptionalString(reader, "previous_status") == "leased",
         };
     }
 
@@ -1574,6 +1734,24 @@ public sealed class SqlServerJobStore : IDurableJobStore
             Core.Models.RetryBehavior.Backoff => "backoff",
             _ => null,
         };
+    }
+
+    private static Guid? ReadOptionalGuid(SqlDataReader reader, string column)
+    {
+        var ordinal = TryGetOrdinal(reader, column);
+        return ordinal < 0 || reader.IsDBNull(ordinal) ? null : reader.GetGuid(ordinal);
+    }
+
+    private static long ReadOptionalInt64(SqlDataReader reader, string column)
+    {
+        var ordinal = TryGetOrdinal(reader, column);
+        return ordinal < 0 || reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+    }
+
+    private static string? ReadOptionalString(SqlDataReader reader, string column)
+    {
+        var ordinal = TryGetOrdinal(reader, column);
+        return ordinal < 0 || reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
     }
 
     private static int TryGetOrdinal(SqlDataReader reader, string column)
@@ -1777,6 +1955,24 @@ public sealed class SqlServerJobStore : IDurableJobStore
             if not exists (select 1 from sys.indexes where name = N'{uploadedIndexName}' and object_id = object_id(N'{receiptsObject}'))
             begin
                 create index [{uploadedIndexName}] on {_runtimeCommandReceiptsTable} (uploaded_to_platform, status, recorded_at_utc);
+            end;
+            """;
+    }
+
+    private string BuildLeaseFencingMigrationSql()
+    {
+        // Per-claim lease token plus a monotonically increasing fencing token. Existing rows
+        // get a null token and fencing token 0; the next claim issues fresh values.
+        var runsObject = TableObjectName(_runsTableName);
+        return $"""
+            if col_length(N'{runsObject}', N'lease_token') is null
+            begin
+                alter table {_runsTable} add lease_token uniqueidentifier null;
+            end;
+
+            if col_length(N'{runsObject}', N'fencing_token') is null
+            begin
+                alter table {_runsTable} add fencing_token bigint not null constraint DF_{_runsTableName}_fencing_token_v5 default 0;
             end;
             """;
     }

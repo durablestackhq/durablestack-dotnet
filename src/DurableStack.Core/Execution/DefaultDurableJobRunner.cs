@@ -64,6 +64,8 @@ public sealed class DefaultDurableJobRunner : IDurableJobRunner
                 RunId = run.Id,
                 JobName = run.JobName,
                 Attempt = run.Attempt,
+                LeaseToken = run.LeaseToken ?? Guid.Empty,
+                FencingToken = run.FencingToken,
                 ScheduledForUtc = run.ScheduledForUtc,
                 Services = scopedProvider,
             };

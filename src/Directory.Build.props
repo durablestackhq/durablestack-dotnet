@@ -6,7 +6,7 @@
       decided by the release tag: pushing tag vX.Y.Z runs the release workflow,
       which overrides this with -p:Version=X.Y.Z. Do not hand-edit per project.
     -->
-    <VersionPrefix>1.1.0</VersionPrefix>
+    <VersionPrefix>2.0.0</VersionPrefix>
 
     <!-- Ship IntelliSense docs with the packages; CS1591 keeps public-API doc
          coverage enforced (the test project opts out). -->

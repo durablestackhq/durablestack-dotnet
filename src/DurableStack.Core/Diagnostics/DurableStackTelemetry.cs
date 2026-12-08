@@ -39,4 +39,13 @@ public static class DurableStackTelemetry
     public static readonly Counter<long> RecurringRunsMaterialized = Meter.CreateCounter<long>("durablestack.recurring.materialized");
     /// <summary>Counts successful lease extensions performed by the heartbeat (<c>durablestack.leases.extended</c>).</summary>
     public static readonly Counter<long> LeaseExtensions = Meter.CreateCounter<long>("durablestack.leases.extended");
+
+    /// <summary>Counts lease renewal calls that failed or timed out (each is retried until the local deadline).</summary>
+    public static readonly Counter<long> LeaseRenewalFailures = Meter.CreateCounter<long>("durablestack.leases.renewal_failures");
+
+    /// <summary>Counts executions cancelled because their lease was lost or the local lease deadline passed.</summary>
+    public static readonly Counter<long> LeasesLost = Meter.CreateCounter<long>("durablestack.leases.lost");
+
+    /// <summary>Counts claims that took over an expired lease from an earlier attempt.</summary>
+    public static readonly Counter<long> LeasesReclaimed = Meter.CreateCounter<long>("durablestack.leases.reclaimed");
 }
