@@ -107,6 +107,8 @@ The [comparison pages](https://durablestack.com/alternatives) cover these tradeo
 
 Side-by-side code and honest tradeoffs, including when to stay put: [Hangfire](https://durablestack.com/alternatives/hangfire) · [Quartz.NET](https://durablestack.com/alternatives/quartz) · [all comparisons](https://durablestack.com/alternatives)
 
+Moving from Hangfire? See [Migrate from Hangfire](https://docs.durablestack.com/docs/v2/start-here/migrate-from-hangfire).
+
 ## Getting Started
 
 - [Documentation](https://docs.durablestack.com)
