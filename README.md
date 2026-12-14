@@ -9,14 +9,14 @@ DurableStack provides recurring scheduling, retries, distributed execution, and 
 [![CI](https://github.com/durablestackhq/durablestack-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/durablestackhq/durablestack-dotnet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website](https://durablestack.com) · [Documentation](https://docs.durablestack.com/docs/v1) · [Quick start](https://docs.durablestack.com/docs/v1/start-here/quick-start) · [Compare with Hangfire, Quartz.NET and others](https://durablestack.com/alternatives)
+[Website](https://durablestack.com) · [Documentation](https://docs.durablestack.com/docs/v2) · [Quick start](https://docs.durablestack.com/docs/v2/start-here/quick-start) · [Compare with Hangfire, Quartz.NET and others](https://durablestack.com/alternatives)
 
 ## Why DurableStack?
 
 - **Database-native execution** — Use your existing SQL Server, PostgreSQL, MySQL, or SQLite as the coordination layer.
 - **Distributed-safe by default** — Lease-based claiming, heartbeats, and safe reclaim on failure.
 - **Production observability** — OpenTelemetry integration + optional hosted dashboards at [app.durablestack.com](https://app.durablestack.com).
-- **Multi-runtime** — .NET, [Node.js](https://www.npmjs.com/package/durablestack), and [Python](https://pypi.org/project/durablestack/) are available, with consistent contracts. See the [docs](https://docs.durablestack.com/docs/v1).
+- **Multi-runtime** — .NET, [Node.js](https://www.npmjs.com/package/durablestack), and [Python](https://pypi.org/project/durablestack/) are available, with consistent contracts. See the [docs](https://docs.durablestack.com/docs/v2).
 
 ## Quick Start
 
@@ -65,7 +65,7 @@ builder.Services.AddDurableStackPostgres(connectionString, options =>
 });
 ```
 
-See the [full quick start](https://docs.durablestack.com/docs/v1/start-here/quick-start) in the documentation.
+See the [full quick start](https://docs.durablestack.com/docs/v2/start-here/quick-start) in the documentation.
 
 ## Key Features
 
@@ -93,7 +93,7 @@ When hosted eventing credentials are configured, worker runtimes also sync runti
 - Pause/resume schedule
 - Update cron and time zone
 
-See docs: [Runtime Command Control](https://docs.durablestack.com/docs/v1/usage-guide/runtime-command-control)
+See docs: [Runtime Command Control](https://docs.durablestack.com/docs/v2/usage-guide/runtime-command-control)
 
 ## When DurableStack is not the right choice
 
@@ -105,15 +105,7 @@ The [comparison pages](https://durablestack.com/alternatives) cover these tradeo
 
 ## Comparison
 
-| Feature                  | DurableStack       | Hangfire     | Quartz.NET   |
-|--------------------------|--------------------|--------------|--------------|
-| Database-backed          | Yes                | Yes          | Yes          |
-| Distributed execution    | Yes (lease-based)  | Yes          | Yes          |
-| OpenTelemetry            | First-class        | Partial      | Varies       |
-| Hosted observability     | Yes (optional)     | No           | No           |
-| Multi-runtime support    | Yes                | No           | No           |
-
-Per-tool comparisons with code: [Hangfire](https://durablestack.com/alternatives/hangfire) · [Quartz.NET](https://durablestack.com/alternatives/quartz) · [all comparisons](https://durablestack.com/alternatives)
+Side-by-side code and honest tradeoffs, including when to stay put: [Hangfire](https://durablestack.com/alternatives/hangfire) · [Quartz.NET](https://durablestack.com/alternatives/quartz) · [all comparisons](https://durablestack.com/alternatives)
 
 ## Getting Started
 
@@ -124,7 +116,7 @@ Per-tool comparisons with code: [Hangfire](https://durablestack.com/alternatives
 
 ## Status
 
-DurableStack is in the stable `1.x` line and published via automated tag-driven CI releases.
+DurableStack is stable at 2.x and published via automated tag-driven CI releases.
 
 ## Community & Support
 
