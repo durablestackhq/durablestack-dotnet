@@ -14,7 +14,7 @@ using DurableStack.Hosting.DependencyInjection;
 builder.Services.AddDurableStackPostgres(connectionString);
 ```
 
-Define a job class (`IDurableJob` or `IDurableJob<TArgs>`), then enqueue it with `IDurableStackClient.EnqueueAsync<TJob>(...)` or add `[RecurringJob("0 * * * *")]` to schedule it. Full walkthrough: https://docs.durablestack.com/docs/v1/start-here/quick-start
+Define a job class (`IDurableJob` or `IDurableJob<TArgs>`), then enqueue it with `IDurableStackClient.EnqueueAsync<TJob>(...)` or add `[RecurringJob("0 * * * *")]` to schedule it. Full walkthrough: https://docs.durablestack.com/docs/v2/start-here/quick-start
 
 Supported target frameworks: `net8.0`, `net9.0`, `net10.0`.
 
@@ -71,7 +71,7 @@ Useful options:
 
 - Repository: https://github.com/durablestackhq/durablestack-dotnet
 - Website: https://durablestack.com
-- Docs: https://docs.durablestack.com/docs/v1
+- Docs: https://docs.durablestack.com/docs/v2
 - Compare with Hangfire, Quartz.NET and others: https://durablestack.com/alternatives
-- Quickstart: https://docs.durablestack.com/docs/v1/start-here/quick-start
-- Runtime command control: https://docs.durablestack.com/docs/v1/usage-guide/runtime-command-control
+- Quickstart: https://docs.durablestack.com/docs/v2/start-here/quick-start
+- Runtime command control: https://docs.durablestack.com/docs/v2/usage-guide/runtime-command-control
