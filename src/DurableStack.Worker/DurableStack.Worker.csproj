@@ -14,8 +14,8 @@
     <PackageId>DurableStack.Worker</PackageId>
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
-    <Description>Worker service hosting integration for DurableStack durable jobs.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;workerservice;dotnet;cron;opentelemetry;hangfire-alternative</PackageTags>
+    <Description>Run DurableStack scheduled and background jobs in a .NET Worker Service, on PostgreSQL, SQL Server, MySQL or SQLite, with lease-fenced workers that are safe across multiple instances.</Description>
+    <PackageTags>durable jobs;scheduler;background jobs;workerservice;dotnet;cron;opentelemetry;hangfire-alternative;scheduled-jobs;recurring-jobs;quartz-alternative</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
     <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>

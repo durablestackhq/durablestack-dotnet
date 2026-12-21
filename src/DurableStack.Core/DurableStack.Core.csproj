@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <PackageReference Include="Cronos" Version="0.11.1" />
@@ -15,8 +15,8 @@
     <PackageId>DurableStack.Core</PackageId>
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
-    <Description>DurableStack core abstractions, options, and execution pipeline for durable jobs.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;distributed;dotnet;cron;opentelemetry;hangfire-alternative;postgresql;sqlserver;mysql;sqlite</PackageTags>
+    <Description>Core DurableStack runtime for .NET: job contracts, scheduling, retries, lease fencing and the in-memory store. Add a provider package for PostgreSQL, SQL Server, MySQL or SQLite.</Description>
+    <PackageTags>durable jobs;scheduler;background jobs;distributed;dotnet;cron;opentelemetry;hangfire-alternative;postgresql;sqlserver;mysql;sqlite;scheduled-jobs;recurring-jobs;quartz-alternative</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
     <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
