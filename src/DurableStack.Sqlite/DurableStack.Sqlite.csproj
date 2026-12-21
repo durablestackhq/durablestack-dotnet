@@ -20,8 +20,8 @@
     <PackageId>DurableStack.Sqlite</PackageId>
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
-    <Description>SQLite provider for DurableStack durable job storage and claiming.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;sqlite;dotnet;cron;opentelemetry;hangfire-alternative</PackageTags>
+    <Description>SQLite storage provider for DurableStack scheduled and background jobs in .NET, with lease-based claiming across multiple workers.</Description>
+    <PackageTags>durable jobs;scheduler;background jobs;sqlite;dotnet;cron;opentelemetry;hangfire-alternative;scheduled-jobs;recurring-jobs;quartz-alternative</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
     <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>

@@ -1,6 +1,6 @@
 # DurableStack
 
-DurableStack runs durable background jobs, delayed jobs and cron schedules in .NET on the database you already have (PostgreSQL, SQL Server, MySQL or SQLite), with retries, lease-based workers and OpenTelemetry. No Redis or message broker.
+DurableStack runs scheduled and background jobs in .NET on the database you already have (PostgreSQL, SQL Server, MySQL, or SQLite), with recurring schedules, retries, lease-fenced workers, and OpenTelemetry. No Redis or message broker.
 
 ## Quick start
 
@@ -14,7 +14,19 @@ using DurableStack.Hosting.DependencyInjection;
 builder.Services.AddDurableStackPostgres(connectionString);
 ```
 
-Define a job class (`IDurableJob` or `IDurableJob<TArgs>`), then enqueue it with `IDurableStackClient.EnqueueAsync<TJob>(...)` or add `[RecurringJob("0 * * * *")]` to schedule it. Full walkthrough: https://docs.durablestack.com/docs/v2/start-here/quick-start
+Define a job class (`IDurableJob` or `IDurableJob<TArgs>`). Public job classes are discovered automatically. Add `[RecurringJob("0 2 * * *", TimeZone = "America/Chicago")]` to put one on a recurring schedule, or enqueue jobs with `IDurableStackClient.EnqueueAsync<TJob>(...)`:
+
+```csharp
+[DurableJob(Name = "nightly-invoice-rollup")]
+[RecurringJob("0 2 * * *", TimeZone = "America/Chicago")]
+public sealed class NightlyInvoiceRollupJob : IDurableJob
+{
+    public Task ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        Task.CompletedTask; // your work here; honor cancellationToken
+}
+```
+
+Full walkthrough: https://docs.durablestack.com/docs/v2/start-here/quick-start
 
 Supported target frameworks: `net8.0`, `net9.0`, `net10.0`.
 
@@ -33,6 +45,10 @@ Provider packages: `DurableStack.Postgres`, `DurableStack.MySql`, `DurableStack.
 - Lease-fenced completion writes (stale workers cannot overwrite the current owner)
 - Retry scheduling with terminal failure when attempts are exhausted
 - Graceful shutdown drain window for in-flight runs
+
+## Lease fencing (`v2.0.0`)
+
+Every claim of a run, including a reclaim after an expired lease, gets a new lease token and a higher fencing token. Jobs receive them on `JobContext` (`LeaseToken`, `FencingToken`, `Attempt`, `RunId`) so they can fence their own side effects. If an attempt loses its lease, or cannot confirm a renewal before its local deadline, its `CancellationToken` is cancelled before another worker can take over. When upgrading from 1.x, stop all 1.x workers before starting 2.0 workers.
 
 ## Eventing and security defaults
 
@@ -71,7 +87,7 @@ Useful options:
 
 - Repository: https://github.com/durablestackhq/durablestack-dotnet
 - Website: https://durablestack.com
-- Docs: https://docs.durablestack.com/docs/v2
+- Docs: https://docs.durablestack.com/docs/v2/dotnet
 - Compare with Hangfire, Quartz.NET and others: https://durablestack.com/alternatives
 - Quickstart: https://docs.durablestack.com/docs/v2/start-here/quick-start
 - Runtime command control: https://docs.durablestack.com/docs/v2/usage-guide/runtime-command-control
