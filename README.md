@@ -1,15 +1,15 @@
 # DurableStack (.NET)
 
-**Run durable background jobs in .NET using the database you already have.**
+**Scheduled and background jobs for .NET that behave the same on one server or many, using the database you already have.**
 
-DurableStack provides recurring scheduling, retries, distributed execution, and worker observability **without requiring Redis, RabbitMQ, or additional queue infrastructure**.
+DurableStack stores jobs and recurring schedules in PostgreSQL, SQL Server, MySQL, or SQLite. Workers claim due runs under a lease, and since 2.0 every claim carries a lease token and a fencing token, so a stalled or reclaimed attempt cannot complete a run that another worker has taken over. No Redis, RabbitMQ, or other broker required.
 
 [![NuGet](https://img.shields.io/nuget/v/DurableStack.Hosting)](https://www.nuget.org/packages/DurableStack.Hosting)
 [![NuGet downloads](https://img.shields.io/nuget/dt/DurableStack.Hosting)](https://www.nuget.org/packages/DurableStack.Hosting)
 [![CI](https://github.com/durablestackhq/durablestack-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/durablestackhq/durablestack-dotnet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website](https://durablestack.com) · [Documentation](https://docs.durablestack.com/docs/v2) · [Quick start](https://docs.durablestack.com/docs/v2/start-here/quick-start) · [Compare with Hangfire, Quartz.NET and others](https://durablestack.com/alternatives)
+[Website](https://durablestack.com) · [Documentation](https://docs.durablestack.com/docs/v2/dotnet) · [Quick start](https://docs.durablestack.com/docs/v2/start-here/quick-start) · [Compare with Hangfire, Quartz.NET and others](https://durablestack.com/alternatives)
 
 ## Why DurableStack?
 
@@ -54,6 +54,27 @@ await durableClient.EnqueueAsync<SendWelcomeEmailJob>(
     new SendWelcomeEmailArgs { Email = "hello@example.com" },
     cancellationToken);
 ```
+
+Or put a job on a recurring schedule (the expression uses cron syntax):
+
+```csharp
+[DurableJob(Name = "nightly-invoice-rollup", MaxAttempts = 3)]
+[RecurringJob("0 2 * * *", TimeZone = "America/Chicago")]
+public sealed class NightlyInvoiceRollupJob(ILogger<NightlyInvoiceRollupJob> logger) : IDurableJob
+{
+    public async Task ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        logger.LogInformation(
+            "Invoice rollup for slot {Slot}. RunId={RunId} Attempt={Attempt} FencingToken={FencingToken}",
+            context.ScheduledForUtc, context.RunId, context.Attempt, context.FencingToken);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await Task.CompletedTask;
+    }
+}
+```
+
+Run the same app on several instances against the same database. Each scheduled occurrence becomes one run, and one worker executes it.
 
 Optional: connect the hosted dashboard by adding tenant credentials.
 
@@ -118,7 +139,7 @@ Moving from Hangfire? See [Migrate from Hangfire](https://docs.durablestack.com/
 
 ## Status
 
-DurableStack is stable at 2.x and published via automated tag-driven CI releases.
+DurableStack for .NET is stable at 2.0.x and published on [NuGet](https://www.nuget.org/packages/DurableStack.Hosting). Upgrading from 1.x? Stop all 1.x workers before starting 2.0 workers; see the [CHANGELOG](CHANGELOG.md).
 
 ## Community & Support
 

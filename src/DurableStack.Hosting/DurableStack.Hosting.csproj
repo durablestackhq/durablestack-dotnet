@@ -25,8 +25,8 @@
     <PackageId>DurableStack.Hosting</PackageId>
     <Authors>DurableStack</Authors>
     <Company>DurableStack</Company>
-    <Description>Durable background jobs for .NET on the database you already have: PostgreSQL, SQL Server, MySQL or SQLite. Retries, cron schedules, lease-based workers and OpenTelemetry, with no Redis or broker. Start here: hosting and dependency injection, with the relational providers included.</Description>
-    <PackageTags>durable jobs;scheduler;background jobs;hosting;dotnet;cron;opentelemetry;hangfire-alternative;postgresql;sqlserver;mysql;sqlite</PackageTags>
+    <Description>Scheduled and background jobs for .NET on the database you already have: PostgreSQL, SQL Server, MySQL or SQLite. Recurring schedules, retries, lease-fenced workers that are safe across multiple instances, and OpenTelemetry. No Redis or broker. Includes hosting, dependency injection and the relational providers.</Description>
+    <PackageTags>durable jobs;scheduler;background jobs;hosting;dotnet;cron;opentelemetry;hangfire-alternative;postgresql;sqlserver;mysql;sqlite;scheduled-jobs;recurring-jobs;quartz-alternative</PackageTags>
     <RepositoryUrl>https://github.com/durablestackhq/durablestack-dotnet</RepositoryUrl>
     <PackageProjectUrl>https://durablestack.com</PackageProjectUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
